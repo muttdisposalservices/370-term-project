@@ -1,4 +1,5 @@
-/* The ctld -> audiod param block (ProposedStructure.md §3, issues.md C8/C11).
+/* The ctld -> audiod param block (ProposedStructure.md §3, resolved_issues.md C8,
+ * issues.md C11).
  * struct param_block is the slot layout of the ctld -> audiod triple buffer
  * (src/common/tbuf.h). ctld is the sole producer; audiod validates before
  * ever applying it (plan.md C11).

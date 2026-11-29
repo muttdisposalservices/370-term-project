@@ -26,8 +26,12 @@ Legend:
 - **PROPOSED:** a recommendation only. It isn't decided.
 
 F8 was decided by C12 and is now in plan.md. C15, F2, F5, F6, F7 and D2 were settled
-on 2026-10-29 and have left this file. Hazel's sides of C13, C14, C16, F1, F9, F10 (audiod, analyzerd) and F11 were
-decided the same day and are in plan.md; only the remaining parts are listed below.
+on 2026-10-29 and have left this file. Aaron's C8 ctld-side review closed 2026-11-28
+and has also left this file. Hazel's sides of C13, C14, C16, F1, F9, F10 (audiod, analyzerd) and F11 were
+decided the same day and are in plan.md. Aaron's hardware-check parts of C16, F1 and F11,
+plus F4, F14, H1, H3 and H4, were resolved on hardware on 2026-10-29/30 and have also left
+this file -- their evidence is in [resolved_issues.md](resolved_issues.md). Only the
+remaining open parts are listed below.
 
 IDs are kept from the earlier version (C8-C17, D1-D4, F1-F12; F3 became H1-H4) so
 references elsewhere still work. `:NN` references are to ProposedStructure.md unless
@@ -43,13 +47,6 @@ Nothing defines the byte layout, magic/version or creator of any of the four seg
 settled jointly. Each item below is owned by the side that writes or creates the segment;
 the other side reviews.
 
-- **[Aaron]** **C8. Review the triple buffer for the ctld param block.** It's decided and
-  implemented (see [resolved_issues.md](resolved_issues.md) C8). From the ctld side:
-  - Review `src/common/tbuf.h` and the shared `tests/test_tbuf.c`.
-  - Confirm ctld can live with the producer contract:
-    - retry `tbuf_producer_attach` on `-EAGAIN`;
-    - reattach on `-ESTALE` from `tbuf_publish`;
-    - give the param block a fixed `slot_size`.
 - **[Aaron]** **C10. Review the seqlock for the status block.** It's decided and
   implemented (see [resolved_issues.md](resolved_issues.md) C10). From the ctld side:
   - Review `src/common/seqlock.h` and the shared `tests/test_seqlock.c`.
@@ -141,36 +138,9 @@ the other side reviews.
   Record the analog output (scope, or a recording on another device) while an
   `aplay -D hw:<card>` of silence is stopped, once with Ctrl-C and once with `kill -9`.
   If it pops, Hazel switches playback to free-running silence fill (plan.md C14).
-- **[Aaron]** **C16. Which sample format does the UMC202HD negotiate? RESOLVED
-  (2026-10-30), real evidence attached.** `S32_LE` (24 significant bits), both
-  directions. `cat /proc/asound/card2/stream0`: playback Altset 1 = `S32_LE`/24 bits
-  (implicit feedback, synced off the capture endpoint), Altset 2 = `S16_LE`/16 bits
-  (fallback, explicit feedback, not needed); capture Altset 1 = `S32_LE`/24 bits only, no
-  fallback. `S24_3LE` isn't offered by this hardware at all. Confirmed live via
-  `arecord`/`aplay -f S32_LE -r 96000 --dump-hw-params`: both open and run successfully
-  at `Signed 32 bit Little Endian, Rate 96000 Hz, Stereo`.
-- **[Aaron]** **F1. Is each hw-pointer check a syscall on arm64? RESOLVED (2026-10-30),
-  real evidence attached.** Yes, confirmed. `strace -c -f arecord -M -D hw:2,0 -r 96000
-  -c 2 -f S32_LE -d 5 /dev/null`: 356 `ioctl` calls over 5s, 0 errors. Named trace
-  (`strace -f -e trace=ioctl ...`) confirms it's repeated `SNDRV_PCM_IOCTL_SYNC_PTR`
-  calls (16+ in the first 1s alone) after setup (`HW_REFINE`/`HW_PARAMS`/`SW_PARAMS`/
-  `PREPARE`/`START`). arm64 does take the real ioctl fallback, not pure mmap status-page
-  reads. C1's "no syscall per check" wording (ProposedStructure.md §2, rework.md's B
-  entry) needs correcting to reflect a real but poll-gated ioctl cost.
-- **[Aaron]** **H1. Is a 48-frame period accepted? RESOLVED (2026-10-30), real evidence
-  attached.** Yes, both directions. Forced `--period-size=48` at 96 kHz/S32_LE on
-  `hw:2,0`, then read the live committed params: `/proc/asound/card2/pcm0c/sub0/hw_params`
-  and `pcm0p/sub0/hw_params` both show `rate: 96000 (96000/1)`, `period_size: 48`. No
-  96-frame fallback needed.
 - **[Aaron]** **[HW CHECK] H2. What is the real output-path latency?** Left over from
   decision C3 (plan.md). Do the DAC→ADC loopback impulse measurement to replace the
   ≈6-8 ms planning range.
-- **[Aaron]** **H3. How long should capture run before playback starts? RESOLVED
-  (2026-10-30), real evidence attached.** ~0 ms. Swept delay (0, 0.01, 0.05, 0.1, 0.2,
-  0.5, 1s) between `arecord` start and `aplay` start on `hw:2,0` at 96 kHz/S32_LE, 6 runs
-  total (including delay=0 every time). Zero `underrun!!!` at any delay, all 6 runs. No
-  deliberate settle wait needed in C4's coupled start, just capture-then-playback
-  ordering.
 - **[Aaron]** **F13. Every build is unoptimised (`-O0`). SOFT.** (Makefile; it affects
   audiod's RT loop, which is Hazel's.)
   - `CFLAGS` (Makefile:31) has `-g` but no `-O` level, so native, cross and asan builds
@@ -186,48 +156,6 @@ the other side reviews.
     the Pi does. No `-ffast-math`, because the biquads and limiter depend on IEEE
     behaviour. After the change, Hazel re-runs `make test`, `make asan` and
     `make memcheck`.
-- **[Aaron]** **F14. RT throttling vs. a busy-polling RT thread. RESOLVED (2026-10-29),
-  real evidence attached.**
-  - audiod's RT thread spins at SCHED_FIFO 80 on core 3 and never sleeps (C1, F1).
-    `kernel.sched_rt_runtime_us` caps RT tasks at 95% of each second by default
-    (950000/1000000 µs); the worry was the thread getting held off up to ~50 ms once a
-    second -- a guaranteed xrun -- and that `cyclictest` sleeps between samples, so it
-    can't see this.
-  - Checked on the real Pi 5: `uname -r` is `6.18.50+rpt-rpi-v8-rt`,
-    `sched_rt_runtime_us` is still the unmodified default `950000`.
-  - `os/rt-busycheck.c` (new, standalone, same pattern as rt-tune.sh -- not built by the
-    Makefile) busy-spins on `CLOCK_MONOTONIC` with no syscalls in the hot path (unlike
-    cyclictest), and logs any gap between consecutive reads over 100 µs; it also
-    installs a SIGINT handler so an early stop still prints the summary instead of
-    losing it.
-  - Run as `sudo chrt -f 80 taskset -c 3 ./rt-busycheck 180`. Confirmed mid-run via
-    `ps -o pid,psr,rtprio,cls,comm` that it actually held `PSR=3 RTPRIO=80 CLS=FF`, so
-    this wasn't silently running under weaker conditions than claimed.
-  - Result, two runs: **0 gaps over 100 µs** with the core otherwise idle (180 s,
-    ~4.69 billion samples), and again with cores 0-2 saturated by independent busy loops
-    for the same 180 s (~4.50 billion samples) to simulate real contention elsewhere on
-    the box. Because `CLOCK_MONOTONIC` keeps advancing regardless of which task is
-    scheduled, any forced de-scheduling of this thread -- RT throttle, fair-server,
-    anything -- would show up directly as a gap on the next sample once it resumes. None
-    did, under either condition.
-  - Conclusion: on this kernel, with core 3 isolated for audiod's RT thread alone
-    (`isolcpus=3`, and rt-tune.sh moves every other IRQ off it), RT throttling does not
-    stall the loop in practice at the default `sched_rt_runtime_us`. No os/ sysctl change
-    and no loop-side yield are needed.
-  - Caveat: this is 180 s, not the 48-hour soak (CLAUDE.md's test of last resort). If the
-    soak ever shows xruns correlated with throttling, re-open this with that evidence.
-
-## 3. analyzerd
-
-- **[Aaron]** **F4. RESOLVED (2026-10-29).** `TESTABLE_SRCS` now filters out
-  `analysis/main.c`; `LDLIBS_CTLD` now includes `-lm`. Verified: `make test`/`make asan`
-  pass clean, and a scratch `analysis/main.c`+`analysis/dummy.c` pair confirmed `main.c`
-  is excluded from every test binary while other analysis files still link and test.
-    - Since then, two more src/common objects need libm (2026-10-29, checked with
-      `nm -u`): `pcmfmt.o` (`lrint`) and `limiter.o` (`pow`, `expm1`).
-    - A static archive wouldn't help ctld if it calls `limiter_ceiling_valid` for param
-      validation, since that pulls in all of `limiter.o`. Adding `-lm` is the simpler
-      fix.
 
 ## 4. systemd units
 
@@ -247,39 +175,10 @@ the other side reviews.
   - analyzerd exits 21 on `-EACCES`/`-EPERM` from `shm_seg_attach`: a permission error
     is config, not shm state. ctld probably wants the same, which narrows the "never
     exiting over shm state" bullet in C12 above.
-- **[Aaron]** **[HW CHECK] F11. rt-tune.service can block audiod over a log line. RESOLVED
-  (2026-10-29), real evidence attached.**
-  - Confirmed exactly as predicted: the RP1 controller's IRQ is named `xhci-hcd:usb1`/
-    `xhci-hcd:usb3` on the real Pi 5 (hyphen, not underscore) -- real `/proc/interrupts`
-    paste on hardware. The original `/xhci_hcd/` awk pattern in `os/rt-tune.sh` never
-    matched, so it `die`d every run.
-  - Fixed: pattern changed to `/xhci[-_]hcd/` (matches both spellings, robust to either
-    naming on future kernels). Re-run on hardware, confirmed it now finds both IRQs and
-    sets their affinity to `0-1` (`cat /proc/irq/130/smp_affinity_list` and `/135/` both
-    read `0-1`). Also confirmed idempotent (two consecutive runs, identical output).
-  - Full evidence and the "other IRQs can't be affinitized" follow-on gap (per-CPU
-    timers/dormant display hardware, not a bug) are in `os/VERIFY.md`.
-  - Unblocks plan.md F11's outstanding item: Hazel can now switch `audiod.service` from
-    `Wants=`/`After=rt-tune.service` to `Requires=`, since rt-tune.sh no longer fails on
-    this.
-  - Separately, the script runs `systemctl disable --now irqbalance` from inside a boot
-    oneshot. Masking irqbalance once at deploy, plus `Conflicts=irqbalance.service` in
-    the unit (now decided, plan.md F11), avoids changing unit state during boot.
-  - The unit side is decided (plan.md F11). For now audiod `Wants=` rt-tune.service, and
-    it moves to `Requires=` once this script fails only on real tuning failures (IRQ
-    affinity, governor). So this fix is what lets audiod require tuning.
 - **[Aaron]** **F12. `make deploy` can't ship the daemons yet. SOFT.**
   - There's no aarch64 sysroot for `-lasound`/`-lsystemd` (Makefile:27).
   - Makefile:247 enables `ctld` and `rt-tune.service`, neither of which exists yet.
   - Until the sysroot exists, build natively on the Pi.
-- **[Aaron]** **[HW CHECK] H4. Do RP1's PCIe-MSI IRQs accept an affinity change? RESOLVED
-  (2026-10-29), real evidence attached.** Yes, confirmed for the xHCI IRQs specifically:
-  real `/proc/interrupts` paste showed irq 130/135 (`xhci-hcd:usb1`/`usb3`) hitting CPU0
-  only before tuning; after `rt-tune.sh`, `cat /proc/irq/130/smp_affinity_list` and
-  `/135/` both read `0-1`. No fallback needed for these. A fixed subset of *other*
-  IRQs (per-CPU timers/pmu, plus dormant i2c/display hardware) can't be affinitized, but
-  that's expected (kernel property / zero-count dormant hardware), tracked separately in
-  `os/VERIFY.md`'s "Known gaps," not a RP1-PCIe-MSI-wide limitation.
 
 ## 5. Hardware
 
@@ -304,12 +203,6 @@ the other side reviews.
 
 ## 7. Stale text that will mislead whoever implements this
 
-- **[Aaron]** OsOutline.md §4/§5 stale rt-tune.sh claims. **RESOLVED (2026-10-29).** §4
-  said rt-tune.sh "pins the UMC202HD's xHCI IRQ(s) to core 3" (backwards -- it moves them
-  to cores 0-1, never core 3) and §5 stated a fictional `IRQ_THREAD_PRIO=85` contract
-  against audiod's unit priority (the real script sets no IRQ thread priority at all;
-  hardirqs preempt `SCHED_FIFO` regardless of any priority number, per C6). Both corrected
-  to match the real script and `os/VERIFY.md`'s confirmed hardware behavior.
 - **[Hazel]** `images/dsp-architecture.png` needs re-exporting from `images/dsp-architecture.svg`
   -- three lines of its "clock source N is not valid" quirk note were updated 2026-10-29
   (now CONFIRMED on real hardware instead of inferred from kernel version; see
@@ -331,13 +224,11 @@ the other side reviews.
 ## 8. By owner
 
 - **Aaron:**
-  - the unplug check in C13 (udev rule resolved 2026-10-30), C17, F4, the rt-tune.sh part
-    of F11, F12 and F13;
-  - H2 (H1, H3 resolved 2026-10-30, H4 resolved 2026-10-29, see §4/§5);
-  - the hardware check for C14 (C16, F1 resolved 2026-10-30, F14 resolved 2026-10-29,
-    see §2);
+  - the unplug check in C13 (udev rule resolved 2026-10-30), C17, F12 and F13;
+  - H2;
+  - the hardware check for C14;
   - creating the service user and the EPERM check (F9), and the ctld codes in F10;
   - D1 and D3;
-  - the stale text in OsOutline.md, CtldOutline.md, ProposedStructure.md:67, rework.md
-    (`nrpacks` wording and its C2/C6 references), the Makefile and os/;
-  - review of C8, C10, C11 and C12 from the ctld side.
+  - the stale text in CtldOutline.md, ProposedStructure.md:67, rework.md (`nrpacks`
+    wording and its C2/C6 references), the Makefile and os/;
+  - review of C10, C11 and C12 from the ctld side.

@@ -242,7 +242,7 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
   publishes only when an estimate passes its gates (Source loud enough, coherence high
   enough, change big enough), and never more than about once every 0.5–1 s. Each side
   privately owns one slot, and a shared atomic word names the third (the "middle") plus a
-  fresh flag and a generation (`src/common/tbuf.c`, issues.md C8). To publish, analyzerd
+  fresh flag and a generation (`src/common/tbuf.c`, resolved_issues.md C8). To publish, analyzerd
   fills its own slot and swaps it into the middle with the flag set. audiod loads the word
   once at the start of each period. Only if the flag is set does it swap its slot for the
   middle and copy the new coefficients into private state. It then ramps from the old to the
