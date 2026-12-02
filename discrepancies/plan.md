@@ -460,6 +460,40 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
 - **Outstanding:** none. If the soak shows analyses lagging because of other work on
   core 2, try `Nice=-5` (or move that work off core 2) before any RT class.
 
+### Mechanism D. Crash-consistent storage log. Components: analyzerd, src/common. Owner: Hazel (unit line: Aaron)
+Decided 2026-12-01. This claims D, which rework.md:13 had left unclaimed because
+`/dev/shm` is tmpfs.
+- **Decided:**
+  - An append-only record log on the SD card. Each record is `{magic, len, seq, payload,
+    crc32}`, and every append is `fdatasync`'d. One writer, enforced by `flock`. The
+    payload is opaque, so ctld can reuse the log for presets (CtldOutline.md §6).
+  - Recovery on open stops at the first record that fails magic, length, CRC or seq + 1:
+    - a bad tail of at most one maximum-size record is a torn tail from a crash, and is
+      truncated;
+    - anything longer can't come from a crash (at most one record is ever in flight), so
+      it's media corruption. The file is kept intact as `<name>.corrupt-<seq>-<n>`, and a
+      new file continues `seq`. Truncating there would delete valid records.
+  - A failed append truncates back to the last good record, so the writer never leaves a
+    partial record mid-file.
+  - It lives in `src/common/`, not `analysis/`. The first `.c` in analysis/ still makes
+    `make` link analyzerd with no `main()` (F4 fixed only the test link).
+  - analyzerd writes **one record per second**, aggregating ≈ 12 hops. Per hop would be
+    ≈ 11.7 `fdatasync`/s. With ext4 journal commits that's ~15 GB/day of SD writes, and a
+    slow SD sync would stall the single-threaded analysis.
+  - Storage errors never exit analyzerd (F10 (analyzerd)). They're counted and logged,
+    and the open is retried. The dir is `--log-dir`, else `$STATE_DIRECTORY`.
+  - The records carry CLOCK_REALTIME and CLOCK_MONOTONIC. The Pi 5's RTC has no battery
+    and the firewall blocks NTP, so `seq` is the record order and REALTIME is advisory.
+- **Build:** done for the module (`src/common/storelog.{h,c}`, `tests/test_storelog.c`,
+  `tools/storelog_dump.py`). Still to come: the analyzerd payload and the 1 Hz writer
+  (HazelTempPlan.md step 3).
+- **Outstanding:**
+  - **Aaron:** `StateDirectory=dspunit` in `analyzerd.service`.
+  - Demo evidence: a scripted tail tear (`truncate -s -7`), then restart. `kill -9`
+    rarely tears anything, because the page cache keeps completed writes. Do one real
+    power pull while logging.
+  - Rotation: unbounded growth is ~7 MB/day at 1 Hz. That's fine through the soak.
+
 ## What can start now
 These parts depend only on decided items. The audiod and analyzerd items are Hazel's; the
 systemd unit files are Aaron's. Tests are shared (CLAUDE.md "Both").

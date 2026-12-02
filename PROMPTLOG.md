@@ -59,3 +59,9 @@ Pushing to repo.
 - Pushed Claude against M3 to establish an immediate plan. Decided sensor data disk storage routes to analyzerd log. Wrote plan to HazelTempPlan.md.
 - Asked for audiod main.c structure given constraints listed elsewhere. Most of the actual logic is already written and tested, so I can move to connecting it. Decided to keep the DSP processing chain in audiod main.c for smaller diff and unit test focus. Added shm ring shapes and audiod exit header. Added main.c, which was a big write, but most of the logic existed and was tested elsewhere: config, RT thread (publish, lock, error handling, parameter fetching), main startup (shm setup + coordination, PCM/DSP startup), watchdog loop, main. Currently, make, test, and valgrind pass given current repo state. Segment continuity between fails works. Updated temp plan and moved to write tests.
 - Added tests for shm ring shape expected/actuals, shm restart, and audiod exit. New tests, asan, valgrind pass. Committing.
+- Asked for walkthrough of storage/logging. Decided to direct storage to src/common, quarantine full-max-size record corruptions and truncate smaller tears, and 1Hz logging vs. 11.7 logs/second.
+-- storelog header
+-- storelog implementation: get/puts, scan for fail, open/write to/close storelog, quarantine corruption, recovery
+-- tests
+-- storelog_dump for demo/debug
+- make fails predictably, test/asan/memcheck pass; updating docs and committing.

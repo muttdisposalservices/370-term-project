@@ -5,18 +5,19 @@ Checkpoint demo requires: **(1)** both sensors flowing through the real pipeline
 storage; **(2)** at least one menu mechanism working. (Transcripts: deferred to final
 submission, per Hazel.)
 
-State of the tree at 9706d04:
+State of the tree (2026-12-01, after steps 1-2):
 - **Done and tested:** every pure building block in `src/common/` (ring, tbuf, seqlock,
-  shm, fft, biquad, limiter, mutegate, pace, pcmfmt, stall, status, param) plus ctld's
-  pure protocol/state (`src/ctl/ctldproto.*`, `ctldstate.*`). Hardware checks H1, H3, C16,
-  F1, F11, F14, H4 and the udev rule are resolved with real evidence.
-- **Empty:** `src/audio/`, `analysis/`, `systemd/`, `tools/`, `ui/`. No daemon has a
-  `main.c`, so `make` builds no binaries. Nothing touches ALSA, and nothing writes to disk.
+  shm, fft, biquad, limiter, mutegate, pace, pcmfmt, stall, status, param, storelog) plus
+  ctld's pure protocol/state (`src/ctl/ctldproto.*`, `ctldstate.*`). Hardware checks H1,
+  H3, C16, F1, F11, F14, H4 and the udev rule are resolved with real evidence.
+- **Written, lab-box only:** audiod (`src/audio/main.c`, step 1; it links, but is
+  unverified on the Pi) and `tools/storelog_dump.py` (step 2).
+- **Empty:** `analysis/`, `systemd/`, `ui/`. analyzerd and ctld have no `main.c`.
 
-**Gap vs. checkpoint:** the parts exist, but nothing runs end to end. Not one sample moves
-from the UMC202HD anywhere, and there's no storage layer. Both are on Hazel's side
-(audiod, analyzerd). Mechanism F (the SPSC ring) is already implemented and tested, so
-it becomes a live demo for free once audiod → analyzerd runs.
+**Gap vs. checkpoint:** nothing runs end to end yet. audiod can fill the ring, but no
+analyzerd reads it, and nothing writes the storage log. Both remaining pieces are on
+Hazel's side (step 3, then step 4 on the Pi). Mechanism F (the SPSC ring) is already
+implemented and tested, so it becomes a live demo for free once audiod → analyzerd runs.
 
 ## Critical path (Hazel). Each step gets its own plan/approval, per CLAUDE.md
 Order is strict: each step needs the one before it to demo anything.
@@ -58,25 +59,39 @@ capture open (EACCES: not in `audio`, and `ulimit -r` is 0). Segment sizes and g
 prev + 1 on rerun are confirmed. Remove `/dev/shm/dspunit-*` after test runs.
 
 ### 2. Storage log: new pure module (claims mechanism D)
-Append-only, crash-consistent record log on the SD card, written by analyzerd:
-- record = `{magic, len, seq, payload, crc32}`, `write` + `fdatasync` per record (rate is
-  ~1-12/s, so SD wear is trivial);
-- open-time recovery: scan forward, truncate at the first bad length or CRC (a torn tail
-  from a power cut), resume `seq`;
-- payload v1: timestamp, Source RMS/peak, System RMS/peak, delay estimate, coherence,
-  ring drop count. Both sensors are visible in every record.
-- Lives in `analysis/` (F4 is fixed, so non-main files there are testable), with
-  `tests/test_storelog.c`: round-trip; a torn tail at every byte offset; a corrupt CRC
-  mid-file; seq continuity across reopen; ENOSPC/EIO error paths logged and returned.
-- Path: `/var/lib/dspunit/` (needs a `StateDirectory=dspunit` line in Aaron's
-  analyzerd.service; until then, a `--log-dir` arg).
+**Status (2026-12-01): module done and tested on the lab box** (battery clean, 7/7
+mutants caught). Design and rationale: plan.md "Mechanism D". Files:
+`src/common/storelog.{h,c}`, `tests/test_storelog.c`, `tools/storelog_dump.py`.
+
+Changes from the first draft, after review:
+- **`src/common/`, not `analysis/`.** F4 fixed only the test link. Any analysis/*.c
+  without a main.c still breaks `make`.
+- **Corruption rule:** truncate only a tail of at most one maximum-size record (a crash
+  can't tear more). Bigger damage is media corruption: quarantine the file as
+  `.corrupt-<seq>-<n>` and continue seq in a new file.
+- **Writer undo:** a failed append truncates back to the last good record.
+- **Rate:** analyzerd writes 1 aggregated record/s, not one per hop. Per-hop logging
+  would be ≈ 11.7 `fdatasync`/s, ~15 GB/day of SD writes, with analysis stalls.
+- `flock` single writer, directory fsync, and our own CRC-32 (no zlib).
+
+Left for step 3: the payload v1 (`u16 version`; REALTIME and MONOTONIC ns; hops
+aggregated; Source and System mean RMS and max peak; delay; mean coherence; ring drop
+delta) and the 1 Hz writer. The dir is `--log-dir`, else `$STATE_DIRECTORY` (needs
+`StateDirectory=dspunit` in Aaron's analyzerd.service).
 
 ### 3. analyzerd `main.c` + GCC-PHAT (`analysis/`)
 - Attach the ring (retry on `-ENOENT`/`-EAGAIN`, exit 21 on `-EACCES`; plan.md F10),
   SCHED_OTHER core 2 (F6), sd_notify.
-- Per hop (8192 frames): copy the window out of the ring, compute levels for both
-  channels, run **GCC-PHAT delay estimation** on `fft.c` (graded intelligence), then
-  append a storage-log record.
+- Per hop (8192 frames): `ring_read` the new frames into analyzerd's own sliding
+  32768-frame window (`ring_read` consumes, so the window is analyzerd's to keep; reset
+  it on `-EPIPE`/`-ESTALE`). Compute levels for both channels and run **GCC-PHAT delay
+  estimation** on `fft.c` (graded intelligence), then fold the hop into the current
+  1-second aggregate.
+- Once a second: append one storage-log record (payload v1, step 2) and reset the
+  aggregate. If the log can't be opened or an append fails, keep analysing, count it, log
+  it at a limited rate and retry the open (plan.md Mechanism D). Never exit over storage.
+- `analysis/main.c` must land in the same change as the first other `analysis/*.c`
+  (GCC-PHAT), or the link breaks.
 - H(f) smoothing, the EQ solver and coefficient publishing can follow the checkpoint.
   The checkpoint only needs sensors → pipeline → storage.
 
@@ -91,7 +106,18 @@ Append-only, crash-consistent record log on the SD card, written by analyzerd:
   `dspunit` later exits 21.
 
 ## Aaron-side dependencies (raise at the next meeting)
-- **systemd units** (audiod/analyzerd/rt-tune, + `StateDirectory=`). These are needed to
+- **Makefile bug: bare `make` builds nothing.** The `-include` of the `.d` files comes
+  before `all:`, so the default goal becomes the first rule in a dependency file
+  (`make -p` shows `.DEFAULT_GOAL := build/native/obj/src/audio/main.o`). Bare `make`
+  passes without checking that any daemon links. Fix: move `all:` above the
+  `-include`, or set `.DEFAULT_GOAL := all`. Found 2026-12-01.
+- **Makefile bug: `make all` fails linking ctld.** `src/ctl/` has `ctldproto.c` and
+  `ctldstate.c` but no `main.c`, so ctld is linked with no `main()`. It's the same trap
+  F4 left for analysis/. Fix: build a daemon only when its `main.c` exists, not when its
+  directory has any `.c`. Found 2026-12-01. Until both bugs are fixed, Hazel verifies with
+  `make audiod analyzerd` plus the battery.
+- **systemd units** (audiod/analyzerd/rt-tune, + `StateDirectory=dspunit` in
+  analyzerd.service for the storage log). These are needed to
   demo mechanism E and the C13 unplug check. They aren't needed for the minimum checkpoint.
 - **ctld `main.c`**: socket loop + param publish. Without it, audiod output stays muted.
   It's needed for any "processed audio out" demo.
@@ -107,13 +133,18 @@ Append-only, crash-consistent record log on the SD card, written by analyzerd:
 | F: SPSC ring | live, audiod → analyzerd (already tested) |
 | C: SCHED_FIFO RT | live in audiod (check with `ps -o psr,rtprio,cls`) |
 | B: polling | live in audiod's pace loop |
-| D: crash-consistent storage | live via the storage log (kill -9 / pull power, then recover) |
+| D: crash-consistent storage | live via the storage log (scripted tail tear / pull power, then recover) |
 | E: supervisor | waits on Aaron's units |
 
 ## Verification (each step)
-- Lab box: `make`, `make test`, `make asan`, `make memcheck` (the `battery` skill), with
-  output shown, and no test weakened.
+- Lab box: `make audiod`, plus `make analyzerd` once step 3 lands (not bare `make` until
+  Aaron's Makefile bugs are fixed), then `make test`, `make asan`, `make memcheck` (the `battery` skill), with output
+  shown, and no test weakened.
+- Pi, before the demo: `TMPDIR=/var/tmp make test`, so `test_storelog` runs against the
+  SD card's ext4 even if the Pi's `/tmp` is tmpfs.
 - Pi demo: `audiod` + `analyzerd` running. A log record dump shows non-zero Source and
-  System levels that respond when each input is driven alone. `kill -9 analyzerd`
-  mid-run, restart, and the log reopens with the tail truncated and seq continuing.
+  System levels that respond when each input is driven alone. Stop analyzerd,
+  `truncate -s -7` the log, and restart: the journal reports the torn tail truncated, and
+  `tools/storelog_dump.py` shows seq continuing. (`kill -9` alone rarely tears anything,
+  because the page cache keeps completed writes.) Then do one power pull while logging.
   `ps` confirms the audiod RT thread is on PSR 3, RTPRIO 80, FF.
