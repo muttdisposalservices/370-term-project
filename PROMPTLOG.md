@@ -51,3 +51,11 @@ Pushing to repo.
 - For the stall check, decided to arm on first change instead of first call. That way, unsettled core functions don't trip the stall monitor leading to a mute. Implemented tests pass normally and fail on mutations. Updated plan, moving on to pacing for the time-gated poll.
 - Walked through the pacing. Because arm64 may have ioctl, the pacer loops for a bit before polling to estimate that lock time. This component allows for time reanchoring between monotonic and audio clocks, late detection, catchup, packet-size hardware pointer movement, and management of interrupt request jitter. Implemented with tests. make test, asan, memcheck pass normally and fail after mutation. Updated docs, committing.
 - Moved into parameter-block struct to unblock Aaron. Decided on a window + counter to give ctld transient references and two counters for EQ coeffs and ctld params to accept/reject independently. Tests, asan, memcheck pass. Updated docs, committing.
+
+# 11/29 [Hazel]
+- Pushed Claude to help me set up my SSH to work with the repo again. Can finally push/pull. Could not at all previously.
+
+# 12/1 [Hazel]
+- Pushed Claude against M3 to establish an immediate plan. Decided sensor data disk storage routes to analyzerd log. Wrote plan to HazelTempPlan.md.
+- Asked for audiod main.c structure given constraints listed elsewhere. Most of the actual logic is already written and tested, so I can move to connecting it. Decided to keep the DSP processing chain in audiod main.c for smaller diff and unit test focus. Added shm ring shapes and audiod exit header. Added main.c, which was a big write, but most of the logic existed and was tested elsewhere: config, RT thread (publish, lock, error handling, parameter fetching), main startup (shm setup + coordination, PCM/DSP startup), watchdog loop, main. Currently, make, test, and valgrind pass given current repo state. Segment continuity between fails works. Updated temp plan and moved to write tests.
+- Added tests for shm ring shape expected/actuals, shm restart, and audiod exit. New tests, asan, valgrind pass. Committing.

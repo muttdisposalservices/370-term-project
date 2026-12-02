@@ -1,107 +1,119 @@
-# What Hazel can do before Aaron's checks
+# Checkpoint readiness: what Hazel has to do next
 
 ## Context
-Hazel asked what work can get done before Aaron's hardware checks and reviews come back.
-The tree as of 54c43b9:
-- **Done:** every pure src/common piece and its tests: biquad, limiter, mutegate, pace,
-  pcmfmt, stall, fft, ring, tbuf, seqlock and shm.
-- **Empty:** `src/audio/`, `systemd/` and `analysis/`.
-- **On this lab box:** the ALSA and libsystemd headers are installed (`pkg-config` finds
-  `-lasound -lsystemd`), and there's an HDA Intel card at hw:0. So audiod can build
-  natively here, and its open/negotiation error paths can be smoke-tested.
+Checkpoint demo requires: **(1)** both sensors flowing through the real pipeline into real
+storage; **(2)** at least one menu mechanism working. (Transcripts: deferred to final
+submission, per Hazel.)
 
-**The main finding:** almost none of Aaron's HW checks block code. H1, H3, C16, F1 and
-SELFCHECK_MS only tune constants or decide which already-written path runs. Each of those
-constants already exists as a named placeholder (`PACE_MARGIN_NS`, `SELFCHECK_MS`) or can
-be added as one. **Update (2026-10-30, Aaron):** H1, H3, C16 and F1 all landed with real
-evidence -- see issues.md. H1: 48-frame period accepted, both directions. H3: ~0 ms
-settle, no deliberate wait needed. C16: `S32_LE`, `S24_3LE` not offered by the hardware
-at all. F1: confirmed real `SNDRV_PCM_IOCTL_SYNC_PTR` ioctl on arm64, not mmap-only.
-`SELFCHECK_MS` is now unblocked too (plan.md C11). Four things are actually blocking:
-1. The **param-block layout** (Aaron, issues.md C11/C8). Without it, audiod can't size or
-   validate the param segment, so the unmute path can't be finished. **Update
-   (2026-10-29, Aaron):** landed -- `struct param_block` in `src/common/param.h`
-   (magic/version + bypass + ceiling_dbfs, `param_valid()`/`param_default()`), tested
-   in `tests/test_param.c`, `make test`/`make asan` both pass. See issues.md C11 for
-   the full writeup. Should unblock sizing/validating the param segment and finishing
-   the unmute path -- flag it here if anything about the layout doesn't work for you.
-2. **F4 (Makefile).** analyzerd can't have a main.c yet. **Update (2026-10-29, Aaron):**
-   fixed, see issues.md F4. analyzerd can have a main.c now.
-3. **ctld's socket protocol.** ui and `tools/soakcheck.py` wait on it.
-4. **F12 (sysroot).** There's no cross build or deploy yet.
+State of the tree at 9706d04:
+- **Done and tested:** every pure building block in `src/common/` (ring, tbuf, seqlock,
+  shm, fft, biquad, limiter, mutegate, pace, pcmfmt, stall, status, param) plus ctld's
+  pure protocol/state (`src/ctl/ctldproto.*`, `ctldstate.*`). Hardware checks H1, H3, C16,
+  F1, F11, F14, H4 and the udev rule are resolved with real evidence.
+- **Empty:** `src/audio/`, `analysis/`, `systemd/`, `tools/`, `ui/`. No daemon has a
+  `main.c`, so `make` builds no binaries. Nothing touches ALSA, and nothing writes to disk.
 
-## Recommended order (each chunk gets its own plan/approval per CLAUDE.md)
+**Gap vs. checkpoint:** the parts exist, but nothing runs end to end. Not one sample moves
+from the UMC202HD anywhere, and there's no storage layer. Both are on Hazel's side
+(audiod, analyzerd). Mechanism F (the SPSC ring) is already implemented and tested, so
+it becomes a live demo for free once audiod → analyzerd runs.
 
-### 1. Quick wins, fully decided (small, independent)
-- **Note (2026-10-30):** `systemd/` ownership moved to Aaron (resolved_issues.md F15).
-  Writing these three unit files is now his; the `Wants=`/`Requires=` call on
-  `audiod.service` (F11) still follows Hazel's read of audiod's reliability.
-- `systemd/audiod.service`: C5, C13, F2, F8, F9, F10, F11 (`Wants=` rt-tune for now).
-- `systemd/rt-tune.service`: F11.
-- `systemd/analyzerd.service`: F6, F8, F9, F10 (`RestartPreventExitStatus=21`).
-- The audiod exit-code header in `src/audio/` (F10 table).
-- The analyzerd exit-code header can go in `analysis/` now. Only a `.c` there triggers the
-  analyzerd link (the Makefile's `ANALYZERD_OWN` is `analysis/*.c`), and plan.md F10 only
-  says "once F4 lands" because it put the header next to main.c.
-- Verify with `systemd-analyze verify` locally. Expect warnings for the missing
-  binary and user, and read past them.
+## Critical path (Hazel). Each step gets its own plan/approval, per CLAUDE.md
+Order is strict: each step needs the one before it to demo anything.
 
-### 2. Define the status-block payload (Hazel owns it; it unblocks Aaron)
-- Add a `src/common/status.h` struct with the fields listed in ProposedStructure.md §3:
-  - peaks, GR, xruns and heartbeat;
-  - `mute_state`/`mute_reason`;
-  - the rejected-block count.
-- Add a coeff-block typedef (19 × 5 float64).
-- Add both to issues.md for Aaron's ctld review.
-- ctld's meters reply needs this, so landing it early helps Aaron more than anything
-  else on this list.
-- Optionally, draft a param-block proposal for Aaron, with a nonzero magic/version word,
-  bypass and a ceiling field. It would be a proposal only, since the layout is his.
+### 1. audiod `main.c`: checkpoint slice (`src/audio/`)
+**Status (2026-12-01): written and builds; unverified on the Pi.** `src/audio/main.c`,
+`src/audio/audiod_exit.h`. Lab box: build and battery pass. Everything past PCM open
+still needs the Pi.
 
-### 3. analyzerd's graded core, as pure functions in src/common/ (the biggest, highest-value chunk)
-- **GCC-PHAT delay estimation** over the 100 ms search, using `fft.c`.
-- **H(f) = System/Source with time and frequency smoothing** (≈1/3-octave), with
-  NaN reset per F10.
-- **The bounded EQ solver.** It maps the smoothed H(f) to 19 biquads, caps boost,
-  prefers cuts, applies the freeze gate, and its output must pass `biquad`'s validation.
-- Tests use synthetic signals generated in the C tests: a known delay plus noise, a
-  known filter, and edge cases.
-- This needs no hardware, no Aaron and no Makefile change, and it's the graded
-  "intelligence". It's algorithmic, so it gets its own plan first.
+Glue only. All logic is in tested `src/common/` modules. Build the minimal slice that
+gets both channels into the ring:
+- exit-code header (plan.md F10 table), plus `AUDIOD_RELOCK_MAX` = 5 (F10 never set
+  N; now recorded in plan.md);
+- segment create/repair for ring + status + coeff + param (`shm.h`, plan.md C12). Status
+  is created first so the previous gen can be read. Ring shape is now
+  `SHM_RING_CAP_FRAMES`/`SHM_RING_FRAME_SIZE` in `shm.h`, so analyzerd uses the same values;
+- PCM open + hw/sw_params negotiation: 96 kHz, 48 frames, S32_LE, stop/start thresholds
+  (plan.md C14-C16; `pcmfmt.h`);
+- capture-then-playback start + coupled relock (plan.md C4; H3 says no settle wait);
+- RT thread: self-pin core 3, SCHED_FIFO 80, exit 22 (C5). `mlockall` moved to main,
+  before `pthread_create`, with a 256 KiB RT stack: `MCL_FUTURE` would otherwise lock
+  glibc's 8 MiB default stack;
+- RT loop: `pace` → `pcmfmt` → **`ring` push of raw L/R** → `tbuf_consumer_poll` →
+  `biquad` → `limiter` → `mutegate` → playback → `seqlock` status write (plan.md F1).
+  Reordered so the ring push goes first and nothing later affects it, and so a new block
+  applies in the same period. Playback waits up to one period for buffer room before
+  counting an xrun, since the USB playback position moves in chunks;
+- watchdog thread (main): `stall`, `_exit(12)`, `READY=1`/`WATCHDOG=1` (F2). It also
+  does all logging and handles SIGTERM/SIGINT: the RT thread plays 2 periods of silence,
+  drops both PCMs, and audiod exits 0. This is added because the original list had no
+  clean-stop path;
+- `--device` is required. Card indices aren't stable across boots, so pick the card-ID
+  string from `/proc/asound/cards` on the Pi.
 
-### 4. audiod's main.c, which builds here but runs fully only on the Pi
-Split it into reviewable pieces:
-1. PCM open plus hw_params/sw_params negotiation (C2, C15, C16, C14) and the exit codes.
-2. The start/relock function (C4). `CAPTURE_SETTLE_MS` -- H3 resolved at ~0 ms settle
-   (issues.md H3), no deliberate wait needed.
-3. RT-thread self-pin and `mlockall` (C5), with exit 22.
-4. The RT loop: pace spin/poll (F1) → pcmfmt → biquads → limiter → mutegate → ring
-   push → status seqlock write → coeff `tbuf_consumer_poll`.
-5. The watchdog thread: `stall.c`, `_exit(12)`, `WATCHDOG=1`, and `READY=1` after lock
-   (F2).
-6. The segment create/repair (C12) for ring, coeff and status.
-   - **Param segment:** leave it as a stub until Aaron's layout lands. The output then
-     stays muted, which is the fail-safe C11 already requires.
-   - **Smoke tests here:**
-     - `make` builds audiod.
-     - Pointing it at hw:0 (HDA Intel) should hit the negotiation path. It will most
-       likely refuse 96 kHz/48 frames and exit 20.
-     - Running with no card should give the expected code.
-   - Real loop behaviour waits for the Pi.
+Output stays **muted** until ctld publishes a param block (C11). That's the fail-safe,
+and it's fine for the checkpoint, since capture → ring doesn't depend on it.
+Smoke test on the lab box: ~~hw:0 should exit 20 at negotiation~~. Done: it exits 1 at
+capture open (EACCES: not in `audio`, and `ulimit -r` is 0). Segment sizes and gen
+prev + 1 on rerun are confirmed. Remove `/dev/shm/dspunit-*` after test runs.
 
-## Still blocked (don't start)
-- **Param validation and the full unmute path:** the param layout (Aaron).
-- **analyzerd main.c and moving the pure functions into analysis/:** F4.
-- **ui and tools/soakcheck.py:** ctld's socket protocol.
-- **Switching audiod to `Requires=rt-tune.service`:** F11.
-- **The F14 loop yield:** Aaron's check. **Note (2026-10-29, Aaron):** check came back
-  negative for a fix -- real evidence (0 gaps over 100 µs, 180 s, both idle and with
-  cores 0-2 loaded) says RT throttling doesn't stall the loop in practice, see
-  issues.md F14. Marking this unblocked/no-fix-needed unless you disagree -- flag it if
-  so and we'll re-open it there.
-- **The C14 free-running rework:** only if the pop check says so.
+### 2. Storage log: new pure module (claims mechanism D)
+Append-only, crash-consistent record log on the SD card, written by analyzerd:
+- record = `{magic, len, seq, payload, crc32}`, `write` + `fdatasync` per record (rate is
+  ~1-12/s, so SD wear is trivial);
+- open-time recovery: scan forward, truncate at the first bad length or CRC (a torn tail
+  from a power cut), resume `seq`;
+- payload v1: timestamp, Source RMS/peak, System RMS/peak, delay estimate, coherence,
+  ring drop count. Both sensors are visible in every record.
+- Lives in `analysis/` (F4 is fixed, so non-main files there are testable), with
+  `tests/test_storelog.c`: round-trip; a torn tail at every byte offset; a corrupt CRC
+  mid-file; seq continuity across reopen; ENOSPC/EIO error paths logged and returned.
+- Path: `/var/lib/dspunit/` (needs a `StateDirectory=dspunit` line in Aaron's
+  analyzerd.service; until then, a `--log-dir` arg).
 
-## Verification (for every chunk)
-- `make`, `make test` and `make asan` must pass, with the output shown (CLAUDE.md).
-- Run `make memcheck` too, via the `battery` skill.
-- Never weaken a test.
+### 3. analyzerd `main.c` + GCC-PHAT (`analysis/`)
+- Attach the ring (retry on `-ENOENT`/`-EAGAIN`, exit 21 on `-EACCES`; plan.md F10),
+  SCHED_OTHER core 2 (F6), sd_notify.
+- Per hop (8192 frames): copy the window out of the ring, compute levels for both
+  channels, run **GCC-PHAT delay estimation** on `fft.c` (graded intelligence), then
+  append a storage-log record.
+- H(f) smoothing, the EQ solver and coefficient publishing can follow the checkpoint.
+  The checkpoint only needs sensors → pipeline → storage.
+
+### 4. Bring-up on the Pi
+- No aarch64 sysroot (F12), so clone/rsync the tree to audioPiCS370 and run `make` natively.
+- Run `audiod` then `analyzerd` by hand (or under Aaron's units if they've landed), feed the
+  desk and the mic, and show the log growing with live levels on both channels plus a
+  plausible delay.
+- By hand, both daemons run with sudo until the units and the `dspunit` user (F9) exist.
+  audiod needs RTPRIO 80 and memlock. Its segments are then root-owned 0600, so analyzerd
+  must be root too. Afterwards, `sudo rm /dev/shm/dspunit-*`, or audiod running as
+  `dspunit` later exits 21.
+
+## Aaron-side dependencies (raise at the next meeting)
+- **systemd units** (audiod/analyzerd/rt-tune, + `StateDirectory=`). These are needed to
+  demo mechanism E and the C13 unplug check. They aren't needed for the minimum checkpoint.
+- **ctld `main.c`**: socket loop + param publish. Without it, audiod output stays muted.
+  It's needed for any "processed audio out" demo.
+- **F13 `-O2`**: add it before the RT loop runs on the Pi. Otherwise any xruns may come
+  from the `-O0` build, not the design.
+- **F9 `dspunit` user**: needed before running under systemd.
+- C17: Input 2's measured gain range is 46.8 dB, short of the 50-60 dB spec. The mic
+  channel will be quiet, so set the analyzer's level gate with that in mind.
+
+## Menu mechanisms at checkpoint
+| Mech | Status after steps 1-4 |
+|---|---|
+| F: SPSC ring | live, audiod → analyzerd (already tested) |
+| C: SCHED_FIFO RT | live in audiod (check with `ps -o psr,rtprio,cls`) |
+| B: polling | live in audiod's pace loop |
+| D: crash-consistent storage | live via the storage log (kill -9 / pull power, then recover) |
+| E: supervisor | waits on Aaron's units |
+
+## Verification (each step)
+- Lab box: `make`, `make test`, `make asan`, `make memcheck` (the `battery` skill), with
+  output shown, and no test weakened.
+- Pi demo: `audiod` + `analyzerd` running. A log record dump shows non-zero Source and
+  System levels that respond when each input is driven alone. `kill -9 analyzerd`
+  mid-run, restart, and the log reopens with the tail truncated and seq continuing.
+  `ps` confirms the audiod RT thread is on PSR 3, RTPRIO 80, FF.

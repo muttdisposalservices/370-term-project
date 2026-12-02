@@ -342,7 +342,7 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   | 0 | clean stop (SIGTERM) | no |
   | 1 | unexpected/internal error, incl. `-EBUSY` on open (C15) | yes |
   | 10 | device lost mid-run (`-ENODEV`); absence at start is handled by `BindsTo=` (C13) | yes |
-  | 11 | relock failed N times in a row (C4) | yes |
+  | 11 | relock failed N times in a row (C4); N = `AUDIOD_RELOCK_MAX` = 5 (2026-12-01) | yes |
   | 12 | RT thread stalled (watchdog-thread backstop, C14) | yes |
   | 20 | rate, period or format negotiation failed (C15, C16) | **no** |
   | 21 | an shm segment can't be unlinked (`-EACCES`/`-EPERM`, C12) | **no** |
