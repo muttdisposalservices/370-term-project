@@ -8,6 +8,7 @@ after a restart.
 
     tools/storelog_dump.py /var/lib/dspunit/levels.dlog
     tools/storelog_dump.py --hex 32 --last 10 levels.dlog
+    tools/storelog_dump.py --follow --last 5 levels.dlog   (live, Ctrl-C stops)
 
 analyzerd's summary records (payload v1, analysis/summary.h) are decoded:
 hops read/valid, levels in dBFS, delay, coherence, drops and resets.
@@ -18,6 +19,7 @@ import math
 import os
 import struct
 import sys
+import time
 import zlib
 
 MAGIC = 0x474C5344
@@ -74,6 +76,76 @@ def records(data):
     return off
 
 
+def parse(data):
+    """(rows, offset of the first invalid byte) for the valid prefix of data."""
+    it = records(data)
+    rows = []
+    while True:
+        try:
+            rows.append(next(it))
+        except StopIteration as stop:
+            return rows, stop.value if stop.value is not None else len(data)
+
+
+def line(off, seq, payload, args):
+    out = None if args.raw else summary(payload)
+    if out is None:
+        out = f"len {len(payload):>4}  {payload[:args.hex].hex(' ')}"
+    return f"seq {seq:>10}  off {off:>10}  {out}"
+
+
+def follow(path, pos, prev, ino, args):
+    """Prints each record appended after offset pos until Ctrl-C.
+
+    A partly written record at the end is normal here: it is left until it
+    completes. A file that shrinks below pos (a torn tail truncated by
+    analyzerd's recovery) is rescanned without reprinting; a replaced file
+    (quarantined, recreated) is printed from the start."""
+    print("-- following; Ctrl-C stops", flush=True)
+    corrupt_at = None
+    missing = False
+    while True:
+        time.sleep(0.5)
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as f:
+                if st.st_ino != ino:
+                    print(f"-- file replaced (quarantined or recreated): reading "
+                          f"the new file from the start", flush=True)
+                    ino, pos, prev, corrupt_at = st.st_ino, 0, None, None
+                elif st.st_size < pos:
+                    rows, bad = parse(f.read())
+                    pos = bad
+                    prev = rows[-1][1] if rows else None
+                    corrupt_at = None
+                    print(f"-- file shrank to {st.st_size} bytes: {len(rows)} valid "
+                          f"records, resuming after seq {prev}", flush=True)
+                    continue
+                f.seek(pos)
+                data = f.read()
+        except FileNotFoundError:
+            if not missing:
+                print(f"-- {path} is gone; waiting for it", flush=True)
+            missing = True
+            continue
+        except OSError as e:
+            print(f"{path}: {e.strerror}", file=sys.stderr)
+            return 1
+        missing = False
+
+        rows, bad = parse(data)
+        for off, seq, payload in rows:
+            if prev is not None and seq != prev + 1:
+                print(f"-- seq gap: {prev} -> {seq}", flush=True)
+            print(line(pos + off, seq, payload, args), flush=True)
+            prev = seq
+        pos += bad
+        if len(data) - bad > MAX_REC and corrupt_at != pos:
+            corrupt_at = pos
+            print(f"-- corrupt at offset {pos}: waiting (a restart of the writer "
+                  f"quarantines the file)", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("path")
@@ -83,33 +155,25 @@ def main():
                     help="show only the last N records")
     ap.add_argument("--raw", action="store_true",
                     help="hex even for analyzerd summary (v1) payloads")
+    ap.add_argument("--follow", action="store_true",
+                    help="then print each new record as it is appended")
     args = ap.parse_args()
 
     try:
         with open(args.path, "rb") as f:
+            ino = os.fstat(f.fileno()).st_ino
             data = f.read()
     except OSError as e:
         print(f"{args.path}: {e.strerror}", file=sys.stderr)
         return 1
 
-    it = records(data)
-    rows, bad = [], len(data)
-    while True:
-        try:
-            rows.append(next(it))
-        except StopIteration as stop:
-            bad = stop.value if stop.value is not None else len(data)
-            break
-
+    rows, bad = parse(data)
     shown = rows[-args.last:] if args.last > 0 else rows
     for off, seq, payload in shown:
-        line = None if args.raw else summary(payload)
-        if line is None:
-            line = f"len {len(payload):>4}  {payload[:args.hex].hex(' ')}"
-        print(f"seq {seq:>10}  off {off:>10}  {line}")
+        print(line(off, seq, payload, args))
 
     tail = len(data) - bad
-    print(f"-- {len(rows)} valid records, {os.path.getsize(args.path)} bytes")
+    print(f"-- {len(rows)} valid records, {len(data)} bytes")
     if tail == 0:
         print("-- clean: ends on a record boundary")
     elif tail <= MAX_REC:
@@ -118,7 +182,12 @@ def main():
         nxt = rows[-1][1] + 1 if rows else 0
         print(f"-- corrupt at offset {bad} with {tail} bytes after it; open will "
               f"quarantine the file as <name>.corrupt-{nxt}-<n>")
-    return 0
+    if not args.follow:
+        return 0
+    try:
+        return follow(args.path, bad, rows[-1][1] if rows else None, ino, args)
+    except KeyboardInterrupt:
+        return 0
 
 
 if __name__ == "__main__":

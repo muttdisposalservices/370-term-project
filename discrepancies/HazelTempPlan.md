@@ -133,6 +133,18 @@ Original plan:
   `dspunit` later exits 21.
 
 ## Aaron-side dependencies (raise at the next meeting)
+- **Security: an SSH private key is committed.** `raspberrypi_key` (repo root, an OpenSSH
+  private key, added in 5c4d9d2) is tracked in git, and nothing in `.gitignore` covers
+  it. If the GitHub repo is or becomes public, or a clone is shared, anyone who has it can
+  log in to the Pi. Deleting the file in a new commit isn't enough, because the key stays
+  in history. Fix:
+  - generate a new key pair and replace the old public key in the Pi's
+    `~/.ssh/authorized_keys`, so the leaked key stops working;
+  - remove the file from the tree and add it to `.gitignore`;
+  - if the repo is public, purge it from history (`git filter-repo`), since that's a
+    force-push, which only Aaron or Hazel does by hand.
+
+  Found 2026-12-01.
 - **Makefile bug: bare `make` builds nothing.** The `-include` of the `.d` files comes
   before `all:`, so the default goal becomes the first rule in a dependency file
   (`make -p` shows `.DEFAULT_GOAL := build/native/obj/src/audio/main.o`). Bare `make`
