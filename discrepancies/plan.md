@@ -485,8 +485,9 @@ Decided 2026-12-01. This claims D, which rework.md:13 had left unclaimed because
   - The records carry CLOCK_REALTIME and CLOCK_MONOTONIC. The Pi 5's RTC has no battery
     and the firewall blocks NTP, so `seq` is the record order and REALTIME is advisory.
 - **Build:** done for the module (`src/common/storelog.{h,c}`, `tests/test_storelog.c`,
-  `tools/storelog_dump.py`). Still to come: the analyzerd payload and the 1 Hz writer
-  (HazelTempPlan.md step 3).
+  `tools/storelog_dump.py`). Done for analyzerd (2026-12-01, lab box): payload v1 is in
+  `analysis/summary.{h,c}` (`tests/test_summary.c`), and the 1 Hz writer is in
+  `analysis/main.c`. The log is `levels.dlog` (HazelTempPlan.md step 3).
 - **Outstanding:**
   - **Aaron:** `StateDirectory=dspunit` in `analyzerd.service`.
   - Demo evidence: a scripted tail tear (`truncate -s -7`), then restart. `kill -9`

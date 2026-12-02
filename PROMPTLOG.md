@@ -65,3 +65,12 @@ Pushing to repo.
 -- tests
 -- storelog_dump for demo/debug
 - make fails predictably, test/asan/memcheck pass; updating docs and committing.
+- Asked for a walkthrough of GCC-PHAT and analyzerd main.c. Decided on smoothed-spectra hop delay estimation for better real-world noise performance and coherence. Also defined exit behavior when --log-dir and $STATE_DIRECTORY both not set, although this will be set for demo + soakcheck.
+- Added:
+-- analyzerd_exit header which mimics audiod exit header
+-- gccphat header and code to estimate, initialize, free (when safely initialized), reset, and update
+-- analysis summary header and code for logging payload
+-- analysis main.c mimicking audiod main
+-- tests (had to refine and add a test to catch fractional hop sign flips)
+- Updated storelog dump
+- Test, asan, memcheck + dummy audiod pipeline check pass. Committing.

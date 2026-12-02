@@ -8,8 +8,13 @@ after a restart.
 
     tools/storelog_dump.py /var/lib/dspunit/levels.dlog
     tools/storelog_dump.py --hex 32 --last 10 levels.dlog
+
+analyzerd's summary records (payload v1, analysis/summary.h) are decoded:
+hops read/valid, levels in dBFS, delay, coherence, drops and resets.
+--raw shows them as hex instead.
 """
 import argparse
+import math
 import os
 import struct
 import sys
@@ -19,6 +24,31 @@ MAGIC = 0x474C5344
 HDR = 16
 MAX_PAYLOAD = 1024
 MAX_REC = HDR + MAX_PAYLOAD + 4
+
+# analyzerd's payload v1 (analysis/summary.h).
+SUMMARY_V1 = struct.Struct("<HHHHQQffffffQI")
+assert SUMMARY_V1.size == 60
+
+
+def db(x):
+    """Linear full-scale level to dBFS, for display only."""
+    return "  -inf" if x <= 0 else f"{20 * math.log10(x):6.1f}"
+
+
+def summary(payload):
+    """One line for an analyzerd summary record, or None if it isn't v1."""
+    if len(payload) != SUMMARY_V1.size:
+        return None
+    (ver, hops, valid, resets, _rt, mono, src_rms, src_pk, sys_rms, sys_pk,
+     delay, coh, dropped, frames) = SUMMARY_V1.unpack(payload)
+    if ver != 1:
+        return None
+    est = "no estimate" if math.isnan(delay) else \
+        f"delay {delay:7.2f} ms  coh {coh:4.2f}"
+    return (f"t {mono / 1e9:10.1f}s  hops {hops:>2}/{valid:<2}  "
+            f"src {db(src_rms)} rms {db(src_pk)} pk  "
+            f"sys {db(sys_rms)} rms {db(sys_pk)} pk  {est}  "
+            f"drop {dropped}  resets {resets}  frames {frames}")
 
 
 def records(data):
@@ -51,6 +81,8 @@ def main():
                     help="payload bytes to show per record (default 16)")
     ap.add_argument("--last", type=int, default=0, metavar="N",
                     help="show only the last N records")
+    ap.add_argument("--raw", action="store_true",
+                    help="hex even for analyzerd summary (v1) payloads")
     args = ap.parse_args()
 
     try:
@@ -71,8 +103,10 @@ def main():
 
     shown = rows[-args.last:] if args.last > 0 else rows
     for off, seq, payload in shown:
-        print(f"seq {seq:>10}  off {off:>10}  len {len(payload):>4}  "
-              f"{payload[:args.hex].hex(' ')}")
+        line = None if args.raw else summary(payload)
+        if line is None:
+            line = f"len {len(payload):>4}  {payload[:args.hex].hex(' ')}"
+        print(f"seq {seq:>10}  off {off:>10}  {line}")
 
     tail = len(data) - bad
     print(f"-- {len(rows)} valid records, {os.path.getsize(args.path)} bytes")

@@ -5,19 +5,21 @@ Checkpoint demo requires: **(1)** both sensors flowing through the real pipeline
 storage; **(2)** at least one menu mechanism working. (Transcripts: deferred to final
 submission, per Hazel.)
 
-State of the tree (2026-12-01, after steps 1-2):
+State of the tree (2026-12-01, after steps 1-3):
 - **Done and tested:** every pure building block in `src/common/` (ring, tbuf, seqlock,
   shm, fft, biquad, limiter, mutegate, pace, pcmfmt, stall, status, param, storelog) plus
-  ctld's pure protocol/state (`src/ctl/ctldproto.*`, `ctldstate.*`). Hardware checks H1,
-  H3, C16, F1, F11, F14, H4 and the udev rule are resolved with real evidence.
+  ctld's pure protocol/state (`src/ctl/ctldproto.*`, `ctldstate.*`) and analyzerd's
+  estimator and summary (`analysis/gccphat.*`, `summary.*`). Hardware checks H1, H3, C16,
+  F1, F11, F14, H4 and the udev rule are resolved with real evidence.
 - **Written, lab-box only:** audiod (`src/audio/main.c`, step 1; it links, but is
-  unverified on the Pi) and `tools/storelog_dump.py` (step 2).
-- **Empty:** `analysis/`, `systemd/`, `ui/`. analyzerd and ctld have no `main.c`.
+  unverified on the Pi), analyzerd (`analysis/main.c`, step 3; verified end to end on the
+  lab box against a synthetic ring writer) and `tools/storelog_dump.py`.
+- **Empty:** `systemd/`, `ui/`. ctld has no `main.c`.
 
-**Gap vs. checkpoint:** nothing runs end to end yet. audiod can fill the ring, but no
-analyzerd reads it, and nothing writes the storage log. Both remaining pieces are on
-Hazel's side (step 3, then step 4 on the Pi). Mechanism F (the SPSC ring) is already
-implemented and tested, so it becomes a live demo for free once audiod → analyzerd runs.
+**Gap vs. checkpoint:** only step 4 (bring-up on the Pi) is left on Hazel's side.
+audiod → ring → analyzerd → storage log has run end to end on the lab box with a stand-in
+writer, but not yet with audiod and the UMC202HD. Mechanism F (the SPSC ring) becomes a
+live demo once audiod → analyzerd runs on the Pi.
 
 ## Critical path (Hazel). Each step gets its own plan/approval, per CLAUDE.md
 Order is strict: each step needs the one before it to demo anything.
@@ -80,6 +82,31 @@ delta) and the 1 Hz writer. The dir is `--log-dir`, else `$STATE_DIRECTORY` (nee
 `StateDirectory=dspunit` in Aaron's analyzerd.service).
 
 ### 3. analyzerd `main.c` + GCC-PHAT (`analysis/`)
+**Status (2026-12-01): written and tested on the lab box; unverified on the Pi.** Files:
+`analysis/{main.c,analyzerd_exit.h,gccphat.*,summary.*}`, `tests/test_gccphat.c`,
+`tests/test_summary.c`, plus payload v1 decoding in `tools/storelog_dump.py`. The
+battery is clean, and 13/13 mutants were caught.
+- **Estimator:** GCC-PHAT on exponentially smoothed Sxx/Syy/Sxy (α = 1/8, ≈ 0.7 s),
+  limited to the trusted 100 Hz-8 kHz band. It searches lags 0-9600 (100 ms) with
+  parabolic sub-frame interpolation. Coherence comes from the same smoothed state, since
+  coherence over one window is always 1.
+- **Gate:** an estimate needs Source RMS ≥ −50 dBFS over the hop. System isn't gated
+  (C17: the mic is quiet).
+- **Resets:** `-EPIPE` resets the window only. `-ESTALE` and a new segment also reset the
+  estimator, since an audiod restart can change the output latency.
+- **Log dir:** with no `--log-dir` and no `$STATE_DIRECTORY`, it exits 1 (usage). It's
+  config, like audiod's `--device`.
+- **Payload v1** is 60 bytes; the layout is in `analysis/summary.h`.
+- **Known limitation:** the two windows cover the same time span, so coherence is biased
+  down by about ((N−d)/N)². For example, it reads 0.80 at 50 ms. Delaying our own copy of
+  Source (ProposedStructure §4) fixes that, and comes with H(f).
+- **Lab-box evidence:** a synthetic writer (System = 0.05 × Source delayed 480, then 960
+  frames) logged delays of 5.00 and 10.00 ms at coherence 0.99-1.00, with System 26 dB
+  below Source. The writer's restart logged ESTALE. A 2 s SIGSTOP logged 200416 dropped
+  frames, and records resumed with no burst. `truncate -s -7` followed by a restart logged
+  "73 torn-tail bytes truncated", and seq continued.
+
+Original plan:
 - Attach the ring (retry on `-ENOENT`/`-EAGAIN`, exit 21 on `-EACCES`; plan.md F10),
   SCHED_OTHER core 2 (F6), sd_notify.
 - Per hop (8192 frames): `ring_read` the new frames into analyzerd's own sliding
