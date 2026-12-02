@@ -75,3 +75,4 @@ Pushing to repo.
 - Updated storelog dump
 - Test, asan, memcheck + dummy audiod pipeline check pass. Committing.
 - Pushed against full repo to find any responsibilities I should handle now. Checkpoint code is done, but added a little live-view --follow helper for storage log printing for the demo. Next steps are hardware verification and D4. Also added a note about our SSH key being publicly committed to the repo. build/test/asan/memcheck pass, committing before condensing docs and images.
+- Pushed against plan documents to start condensing info and shrinking overall repo size. Will also push against images to make sure they're up to date.
