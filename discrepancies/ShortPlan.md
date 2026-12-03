@@ -11,6 +11,10 @@ Transcripts deferred to final submission.
 - Not run on the Pi yet. Missing: `systemd/`, `ui/`, ctld `main.c`.
 - **All hardware (Pi, interface, AT2020 mic) is with Aaron.** Hazel can't reach the Pi:
   Aaron runs every hardware step and sends back evidence.
+- **Update (2026-12-03): Pi bring-up and most of the demo checklist are done**, with real
+  evidence (see the dated notes under each item below). Mic phantom check is partially
+  confirmed. Still missing before the full closed-loop demo: `ctld` (output stays muted
+  without it, as designed), and the phantom check's own follow-up doc updates.
 
 **Checkpoint path, in order**
 1. Aaron: mic phantom check.
@@ -34,6 +38,13 @@ Transcripts deferred to final submission.
   - Isolated → phantom on, docs only. Not isolated → check the desk manual's phantom
     tolerance, or use an inline phantom supply on the mic lead. A new interface means
     re-measuring everything in Components.md.
+  - **Partially confirmed (2026-12-03):** input 1's TRS tip→sleeve and ring→sleeve both
+    measured ≈0V with +48V on -- isolated, as hoped. Phantom's actual presence on input 2
+    wasn't measured directly at the XLR pins (no spare XLR cable on hand); confirmed
+    functionally instead -- the AT2020 plugged into input 2 with +48V on produced a clear,
+    responsive `sys` level in `storelog_dump.py` (rose from the ~-92 dBFS noise floor to
+    real signal when driven), which wouldn't happen at all without phantom actually
+    reaching the mic. The doc updates below are still outstanding.
   - Then update docs:
     - Components.md: the +48V line, the "no phantom needed" power line, and the
       Connections entries for the mic and the desk feed (TRS).
@@ -43,24 +54,64 @@ Transcripts deferred to final submission.
 - **Pi bring-up**
   - Build natively on audioPiCS370 (no aarch64 sysroot, F12): `make audiod analyzerd`.
     Bare `make` builds nothing (Makefile bug below).
+  - **RESOLVED (2026-12-03).** Both the bare-`make` default-goal bug and `make all`'s
+    ctld-link failure were found and fixed in the Makefile (see `resolved_issues.md`).
+    Confirmed on real hardware (audioPiCS370, aarch64): bare `make` and
+    `make audiod analyzerd` both build `audiod`/`analyzerd` cleanly against the real
+    `-lasound`/`-lsystemd`, correctly skipping `ctld` (`src/ctl/main.c` still doesn't
+    exist) instead of failing to link it.
   - `TMPDIR=/var/tmp make test`, so `test_storelog` runs on the SD card's ext4.
+  - **RESOLVED (2026-12-03).** Ran on the Pi: all 22 test binaries pass, confirming
+    today's `-O2` Makefile change (see F13 in `resolved_issues.md`) holds on aarch64 too,
+    not just the dev machine.
   - Run `sudo audiod --device <card-ID>`, then `sudo analyzerd --log-dir <dir>`.
     - Both run as root until the units and the `dspunit` user exist. audiod needs
       RTPRIO 80 + memlock and creates root-only shm.
     - The card ID is the string from `/proc/asound/cards`; indices change across boots.
     - Without `--log-dir`, analyzerd uses `$STATE_DIRECTORY`; with neither it exits 1.
+    - **RESOLVED (2026-12-03).** Card ID on this hardware is `U192k`
+      (`hw:CARD=U192k`). Both daemons run cleanly; `audiod` locks capture/playback at the
+      decided format (S32_LE, 96 kHz, 48-frame periods) and creates all four shm
+      segments at mode 0600, matching the design exactly.
+    - **Tip for next time:** run both inside `tmux` (`tmux new -d -s audiod "..."`) from
+      the start. A dropped or idle-timed-out SSH session kills a bare foreground process
+      (no SIGTERM/SIGINT handling for that case) -- cost real time twice tonight.
   - Afterwards: `sudo rm /dev/shm/dspunit-*`, or a later audiod run as `dspunit` exits 21.
 - **Demo checklist**
   - Drive the desk and the mic separately. `storelog_dump.py --follow` shows Source and
     System levels responding to each, plus a plausible delay.
+    - **RESOLVED (2026-12-03).** Confirmed independently: `sys` rose from the ~-92 dBFS
+      floor to -10 to -27 dBFS driving the mic; `src` rose from the ~-85/-91 dBFS floor to
+      -54 to -79 dBFS driving a line source into input 1 -- each with the other channel
+      staying flat. "Plausible delay": one window incidentally produced a real GCC-PHAT
+      estimate (~3.96 ms) from acoustic coupling between the two sources in the room, not
+      a controlled measurement. **New finding, not yet investigated:** that same record
+      showed `coh: nan` alongside the non-NaN `delay` -- see the note under Hazel's
+      `analysis/xfer.c`/`summary.c` below.
   - `ps -o psr,rtprio,cls`: the audiod RT thread is on PSR 3, RTPRIO 80, FF.
+    - **RESOLVED (2026-12-03).** Confirmed exactly via
+      `ps -eLo pid,tid,psr,rtprio,cls,comm`: RT thread `psr 3, rtprio 80, FF`; the
+      non-RT/watchdog thread sits at `SCHED_OTHER` (`TS`) with no fixed affinity, as
+      designed.
   - Mechanism D: stop analyzerd, `truncate -s -7` the log, restart. The journal reports
     the torn tail truncated and seq continues. (`kill -9` rarely tears anything.) Then
     one power pull while logging.
+    - **RESOLVED (2026-12-03), both halves, on real disk.** `truncate -s -7` correctly
+      produced a 73-byte torn-tail report (the fixed 80-byte record format means 7
+      missing bytes invalidates the whole trailing record), and the restart recovered
+      cleanly with the sequence continuing from the right point. A genuine hard power
+      pull (physical plug cut, no shutdown command or button involved) showed the same:
+      data survived intact, ending clean on a record boundary, sequence continuing with
+      no gap. **Caveat for future runs: `/tmp` on this Pi is `tmpfs`** (RAM-backed) --
+      any storelog test needs `--log-dir` pointed at real disk (e.g. `/var/tmp/...`) or a
+      power-loss test is meaningless (the file would just vanish, not show recovery).
   - Live mechanisms: F (SPSC ring), C (SCHED_FIFO), B (polling), D (storage log). E
     waits on the units.
   - Expected: audiod output muted (no ctld; C11 fail-safe), so STATUS shows the EQ
     "warming up" throughout.
+    - **Confirmed (2026-12-03).** `audiod` ran muted the entire session (no `ctld`), as
+      designed -- raw `src`/`sys` levels still flowed into the ring/log the whole time
+      despite the output staying silent.
 - **Evidence to send Hazel** (no fixes from a verbal description):
   - build and `make test` output;
   - audiod and analyzerd stderr, including the STATUS lines;
@@ -102,6 +153,11 @@ Transcripts deferred to final submission.
   checkpoint software is outstanding.
 
 ### Next (no hardware needed)
+- **New finding (2026-12-03), not yet investigated:** a real Pi bring-up run captured an
+  `analyzerd` summary record with a valid (non-NaN) GCC-PHAT `delay` (~3.96 ms) but
+  `coh` reported as `nan` in that same record. Worth checking in `analysis/xfer.c`/
+  `summary.c` for whether coherence can legitimately be unset on a freshly-valid hop, or
+  if this is a real bug.
 - **Mic curve:** `analysis/miccurve.c` is all zeros. Fill it in from the AT2020's published
   response.
 - **Keep EQ gains across an analyzerd restart.** A new analyzerd republishes flat and

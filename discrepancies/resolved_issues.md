@@ -58,6 +58,28 @@ History only. Nothing here needs action.
     queued up a link with no `main()` as soon as `ctldproto.c`/`ctldstate.c` landed.
     Fixed by checking `$(wildcard src/ctl/main.c)` (and the matching audiod/analyzerd
     checks, for consistency) instead.
+- **Pi bring-up, 2026-12-03** (`ShortPlan.md` has the full dated notes; summary here):
+  - The `-O2`/Makefile fixes above were additionally confirmed on real hardware
+    (audioPiCS370, aarch64), not just WSL: `make`/`make audiod analyzerd` build cleanly
+    against the real `-lasound`/`-lsystemd`, and all 22 tests pass under
+    `TMPDIR=/var/tmp make test`.
+  - `audiod`'s RT thread confirmed via `ps -eLo pid,tid,psr,rtprio,cls,comm`: `psr 3`,
+    `rtprio 80`, class `FF`, matching `ProposedStructure.md` §2's self-pinning design
+    exactly; the non-RT/watchdog thread sits at `SCHED_OTHER` with no fixed affinity.
+  - Mechanism D (the crash-consistency storage log) confirmed twice on real disk: a
+    simulated torn write (`truncate -s -7`, correctly reported and recovered as a 73-byte
+    torn tail) and a genuine hard power pull (data survived intact, clean record
+    boundary, sequence continued with no gap). Caveat recorded in `ShortPlan.md`: `/tmp`
+    on this Pi is `tmpfs`, so any power-loss test needs the log on real disk (e.g.
+    `/var/tmp/...`) to mean anything.
+  - Both sensors (desk line input, mic) confirmed responding independently via
+    `storelog_dump.py`, with real level data. A `coh: nan` alongside a valid `delay` in
+    one record is flagged as a new, not-yet-investigated finding for Hazel in
+    `ShortPlan.md`.
+  - Mic phantom check partially confirmed: input 1 isolation measured directly (≈0V),
+    phantom's presence on input 2 confirmed functionally (mic responds correctly) rather
+    than by direct XLR pin voltage (no spare XLR cable on hand). Follow-up doc updates
+    (Components.md, ProposedStructure §7.1, C17 re-measurement) still outstanding.
 - **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
   the Schematic.svg text-overlap, rework.md's "works without the mic" wording,
   CtldOutline.md §2, ProposedStructure.md:67, rework.md's `nrpacks` wording, and the
