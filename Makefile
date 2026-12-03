@@ -252,7 +252,6 @@ deploy: check-pi cross
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/sysusers.d/*.conf /etc/sysusers.d/"
 	@echo "  sudo systemd-sysusers"
 	@echo "  sudo systemctl daemon-reload"
-	@echo "  # TODO: rt-tune.service doesn't exist in systemd/ yet -- add it once it lands"
 	@echo "  sudo systemctl enable --now rt-tune.service audiod analyzerd ctld"
 	@echo ""
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/sshd_config.d/*.conf /etc/ssh/sshd_config.d/"

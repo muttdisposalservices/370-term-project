@@ -15,6 +15,15 @@ Transcripts deferred to final submission.
   evidence (see the dated notes under each item below). Mic phantom check is partially
   confirmed. Still missing before the full closed-loop demo: `ctld` (output stays muted
   without it, as designed), and the phantom check's own follow-up doc updates.
+- **Update (2026-12-03, later): `ctld` is written.** `src/ctl/main.c` and `src/ctl/sock.c`
+  exist: shm attach (status read, param publish), the socket accept/poll loop, `sd_notify`,
+  and reattach on `-ESTALE`/a replaced segment. Unit-tested (`tests/test_sock.c`, real
+  `AF_UNIX` sockets) and exercised end-to-end against a scratch audiod stand-in (status
+  read, param publish/round-trip, a forced segment replace, a disconnecting ui client).
+  `make`/`make test`/`make asan`/`make memcheck` all pass. Also done: `systemd/` unit
+  files (`rt-tune`, `audiod`, `analyzerd`, `ctld`), and the mic phantom check's doc updates
+  (Components.md, ProposedStructure.md §7.1). Not yet done: running the closed loop with
+  `ctld` on the Pi itself (needs hardware), and re-measuring the AT2020's gain for C17.
 
 **Checkpoint path, in order**
 1. Aaron: mic phantom check.
@@ -44,13 +53,13 @@ Transcripts deferred to final submission.
     functionally instead -- the AT2020 plugged into input 2 with +48V on produced a clear,
     responsive `sys` level in `storelog_dump.py` (rose from the ~-92 dBFS noise floor to
     real signal when driven), which wouldn't happen at all without phantom actually
-    reaching the mic. The doc updates below are still outstanding.
-  - Then update docs:
-    - Components.md: the +48V line, the "no phantom needed" power line, and the
-      Connections entries for the mic and the desk feed (TRS).
-    - ProposedStructure §7.1: still describes a dynamic mic at 50–60 dB of gain.
-    - Note the extra USB current under "VERIFY current draw".
-    - Re-measure the mic level for C17.
+    reaching the mic.
+  - **RESOLVED (2026-12-03).** Doc updates done: Components.md's +48V line, the old "no
+    phantom needed" power line, and the Connections entries for the mic and the desk feed
+    (TRS) now match the AT2020 + phantom-on setup; ProposedStructure §7.1 no longer
+    describes a dynamic mic; the extra USB current for phantom is noted under "VERIFY
+    current draw".
+  - **Still outstanding (hardware):** re-measure the mic level for C17.
 - **Pi bring-up**
   - Build natively on audioPiCS370 (no aarch64 sysroot, F12): `make audiod analyzerd`.
     Bare `make` builds nothing (Makefile bug below).
@@ -129,17 +138,21 @@ Transcripts deferred to final submission.
   now (matches current Pi state; key-only isn't deployed yet). Revisit before final demo.
 
 ### Next
-- **systemd units** (audiod, analyzerd, rt-tune). analyzerd.service needs
-  `StateDirectory=dspunit`. Needed for mechanism E and C13.
-- **F9 `dspunit` user**, before running under systemd.
-- **ctld `main.c`** (socket loop + param publish). Without it audiod stays muted, so the
-  mic never hears the speaker: no processed-audio demo, no H(f) and no EQ loop on the Pi.
-- **Review: bypass is invisible to analyzerd.** With bypass on, audiod skips the EQ, but
-  analyzerd still assumes it's applied and "corrects" the room. The −12/+3 dB caps bound
-  the error.
-  - Proposed fix: audiod reports bypass in `status_block`; analyzerd freezes the solver
-    while it's on.
-  - This changes the 80 B status layout ctld reads, so it needs Aaron's agreement.
+- **RESOLVED (2026-12-03).** `systemd units` (audiod, analyzerd, rt-tune, ctld) written
+  in `systemd/`. `analyzerd.service` has `StateDirectory=dspunit`. Not yet run on the Pi
+  (needs `make deploy` + the install steps it prints).
+- **RESOLVED (2026-12-02).** F9 `dspunit` user: `os/sysusers.d/dspunit.conf`.
+- **RESOLVED (2026-12-03).** ctld `main.c` (socket loop + param publish). Still needs a
+  real run on the Pi with audiod/analyzerd to confirm the mic actually hears the speaker
+  and the EQ loop closes there, not just on the dev machine against a stub.
+- **AGREED (2026-12-03).** Bypass is invisible to analyzerd: with bypass on, audiod skips
+  the EQ, but analyzerd still assumes it's applied and "corrects" the room. The −12/+3 dB
+  caps bound the error, but the fix is agreed: audiod reports bypass in `status_block`;
+  analyzerd freezes the solver while it's on. Also agreed: once that field exists, ctld's
+  `METERS` line should surface it too (`ctld_proto_fmt_meters`/`ctldproto.h`'s wire format),
+  not just the raw status read. Hazel implements the audiod/analyzerd side (below); the
+  `ctld`-side wire-format change is Aaron's, once the `status_block` field lands (changing
+  the shared `src/common/status.h` layout isn't ctld's to do alone).
 
 ---
 
@@ -159,7 +172,9 @@ Transcripts deferred to final submission.
   response.
 - **Keep EQ gains across an analyzerd restart.** A new analyzerd republishes flat and
   re-converges at about 1 dB/s after warm-up. Fix: persist the gains in the state dir.
-- **Bypass, audiod + analyzerd side**, after Aaron agrees to the status-layout change.
+- **Bypass, audiod + analyzerd side.** Aaron agreed to the status-layout change
+  (2026-12-03, above): add a bypass field to `status_block`; freeze the solver while it's
+  on. Unblocked -- ready to implement.
 - **`ui/`**: ungraded but needed.
 - **Ring writer tool (optional):** move the scratch audiod stand-in into `tools/`, so
   the lab-box end-to-end run can be repeated.

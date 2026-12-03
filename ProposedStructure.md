@@ -522,9 +522,11 @@ tests/             # unit tests (biquads, ring, delay estimator, H(f)) on synthe
 ```
 
 ## 7. Hardware decisions (resolved 2026-10-16, revised for the UMC202HD) and follow-ups
-1. **Dynamic mic, no phantom power.** A dynamic mic is not flat. Most have a presence peak
-   and a low-frequency rolloff, and their output is low, so the UMC202HD's input 2 MIDAS
-   preamp is run at roughly 50–60 dB of gain. analyzerd needs three things to cope:
+1. **Condenser mic (AT2020), +48V phantom on.** Not flat: it has a presence peak and a
+   low-frequency rolloff. The UMC202HD's input 2 MIDAS preamp gain is still being
+   characterized for this specific mic (ShortPlan.md, Known limits, C17: measured 46.8 dB
+   so far against a 50–60 dB spec range -- recheck pending). analyzerd needs three things
+   to cope:
    - an inverse mic-response curve, a small table taken from the mic's published response
    - a limited band where corrections are trusted, roughly 100 Hz–8 kHz. That band is
      log2(80) × 3 ≈ 19 third-octaves, so it is exactly the EQ's 19 bands (edges

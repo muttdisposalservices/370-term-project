@@ -1,0 +1,18 @@
+[Unit]
+Description=analyzerd: Source-vs-System analysis daemon
+Documentation=file:ProposedStructure.md
+After=audiod.service
+Wants=audiod.service
+
+[Service]
+Type=notify
+WatchdogSec=10
+Restart=on-failure
+RestartPreventExitStatus=21
+User=dspunit
+StateDirectory=dspunit
+CPUAffinity=2
+ExecStart=/usr/local/bin/analyzerd
+
+[Install]
+WantedBy=multi-user.target

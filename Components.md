@@ -10,9 +10,11 @@ Behringer U-Phoria UMC202HD, USB 2.0, class-compliant. Decided over the earlier 
 "UMC202HD or equivalent" placeholder -- now the specific model, specs confirmed below.
 - 2x combo XLR/TRS inputs, each with a MIDAS preamp, gain, line/instrument selector and
   pad, shared switchable +48V phantom: input 1 = line level (desk monitor out) = Source,
-  input 2 = mic preamp (dynamic mic) = System. **+48V: OFF.** The phantom supply is shared
-  across both inputs, so switching it on for the (unneeded) dynamic mic would also put 48V
-  onto the desk line-out in input 1.
+  input 2 = mic preamp (AT2020 condenser mic) = System. **+48V: ON** -- the AT2020 is a
+  condenser and needs it. The phantom supply is shared across both inputs, but input 1's
+  TRS tip/ring-to-sleeve measured ~0V with +48V on (confirmed 2026-12-03, ShortPlan.md), so
+  the desk feed stays isolated as long as it enters on TRS, not XLR (phantom reaches only
+  the XLR pins on this interface).
 - 2x balanced 1/4" **TRS** line outputs (processed mono signal, duplicated to both) + a
   1/4" headphone jack. Not XLR connectors, but TRS carries the same balanced
   (tip/ring/sleeve = hot/cold/ground) signal XLR does -- a TRS->XLR adapter cable keeps
@@ -26,18 +28,22 @@ Behringer U-Phoria UMC202HD, USB 2.0, class-compliant. Decided over the earlier 
   (2026-10-29):** forced a fresh USB probe (unplug/replug while watching `dmesg`) on
   `linux-image-rpi-v8-rt` 6.18.50+rpt-rpi-v8-rt -- the message does not appear at all,
   not just absent from a stale buffer. No longer an inference from kernel version alone.
-- Bus-powered over USB (no phantom power needed; dynamic mic doesn't require +48V).
+- Bus-powered over USB; +48V phantom for the AT2020 draws extra current on top of that
+  (see VERIFY current draw, below).
 
 ## Connections
-- Desk monitor out -> interface input 1 (XLR/TRS combo, line level).
-- Dynamic mic -> interface input 2 (XLR, mic preamp gain set on the interface's own
-  front-panel knob, +48V phantom left off).
+- Desk monitor out -> interface input 1, **TRS, not XLR** (line level; TRS keeps it
+  isolated from +48V phantom, confirmed 2026-12-03).
+- AT2020 condenser mic -> interface input 2 (XLR, +48V phantom ON, preamp gain set on the
+  interface's own front-panel knob).
 - Interface USB port -> Pi 5 USB port.
 - Interface balanced TRS outputs L/R -> TRS->XLR adapter cables -> PA / speakers.
 
 ## Power
 - Pi 5 USB-C PSU, 27W (unchanged)
-- Interface draws power from the Pi's USB bus -- VERIFY current draw against the Pi 5's USB port budget; a powered USB hub is the fallback if it doesn't fit
+- Interface draws power from the Pi's USB bus, now including +48V phantom for the AT2020
+  -- VERIFY current draw against the Pi 5's USB port budget (the phantom draw hasn't been
+  separately measured yet). A powered USB hub is the fallback if it doesn't fit.
 
 ## Removed from the custom-board design
 THAT1512SO8-U, THAT1246SO8-U, PCM1808PW, PCM5102APW, DRV134PA x2, Abracon ACHL-24.576MHZ-EK, Traco TMR 0522, MCP1700-3.3 -- all folded into the off-the-shelf interface above.
