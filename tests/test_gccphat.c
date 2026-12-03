@@ -241,8 +241,9 @@ static void test_nonfinite_and_reset(void) {
 }
 
 /* analyzerd's own sizes: 32768 window, 9600 max lag, 8192 hop, at 96 kHz.
- * 50 ms delay. Coherence carries the ((n - d) / n)^2-ish same-window bias
- * (gccphat.h), so it is checked only loosely. */
+ * 50 ms delay. Coherence carries the same-window bias, rho^2 = 0.75 once
+ * fully averaged (gccphat.h), and reads nearer 0.79 after these 4 windows,
+ * so it is checked only loosely. */
 static void test_full_size(void) {
     struct gcc g;
     struct gcc_est e = {0};

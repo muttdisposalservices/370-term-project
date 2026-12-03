@@ -63,7 +63,11 @@ void summary_add_levels(struct summary *s, const float *frames, size_t n,
 void summary_add_estimate(struct summary *s, const struct gcc_est *e) {
     s->valid_hops++;
     s->delay_frames = e->delay_frames;
-    s->coh_sum += e->coherence;
+}
+
+void summary_add_coherence(struct summary *s, double coherence) {
+    s->coh_hops++;
+    s->coh_sum += coherence;
 }
 
 void summary_add_drop(struct summary *s, uint64_t frames) {
@@ -90,7 +94,7 @@ uint32_t summary_encode(const struct summary *s, uint64_t realtime_ns,
     putf32(buf + 32, s->frames ? sqrt(s->sys_sumsq / f) : 0.0);
     putf32(buf + 36, s->sys_peak);
     putf32(buf + 40, est ? s->delay_frames * 1000.0 / rate : NAN);
-    putf32(buf + 44, est ? s->coh_sum / (double)s->valid_hops : NAN);
+    putf32(buf + 44, s->coh_hops ? s->coh_sum / (double)s->coh_hops : NAN);
     put64(buf + 48, s->dropped);
     put32(buf + 56, s->frames > UINT32_MAX ? UINT32_MAX : (uint32_t)s->frames);
     return SUMMARY_V1_LEN;

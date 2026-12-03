@@ -24,7 +24,8 @@ Mic  ─► UMC202HD input 2 (combo XLR/TRS, MIDAS preamp) ┘                  
   the *processed output* coming back out of the room, not the raw Source signal, so the
   measured lag between the two channels is one total delay: the output-path latency
   (audiod + USB + converters, ≈6-8 ms unverified planning range -- see §4) plus the room's
-  acoustic travel time (≈10-100 ms at ~343 m/s).
+  acoustic travel time (≈10-100 ms at ~343 m/s). The delay search bounds the *sum* at
+  100 ms, so the usable acoustic path is ≈ 92-94 ms (§4).
 - **Clock topology:** the UMC202HD's internal ADC/DAC share one clock, entirely internal to
   the interface and not Pi-configurable. The Pi only sees the negotiated result over USB
   Audio Class 2.0 (isochronous IN/OUT), handled by `snd-usb-audio`, not by a kernel clock we
@@ -221,7 +222,7 @@ Everything in this section is versioned under `os/` and `systemd/` and installed
 | Process | Lang / dir | Sched / core | Job |
 |---|---|---|---|
 | **audiod** | C17, `src/audio/` | RT thread: SCHED_FIFO 80, core 3 (self-pinned in code, §2); non-RT thread: SCHED_OTHER, cores 0-1 (default affinity, not pinned); `mlockall` (process-wide) | ALSA `hw:` mmap full-duplex loop, paced by polling the mmap hw pointer each period (mechanism B) rather than blocking in `poll()`/`snd_pcm_wait()`. Per period it reads L/R, applies the current EQ biquads (19 × 1/3-octave, float64) and dynamics (comp/gate/**limiter**) to Source, writes to the DAC, and pushes raw L/R into the analysis ring. No malloc, no syscalls that block, no logging in the loop. |
-| **analyzerd** | C17, `analysis/` | SCHED_OTHER, core 2 (`CPUAffinity=2` in the unit, plan.md F6) | Reads the ring and estimates the acoustic delay between Source and System (cross-correlation / GCC-PHAT). It then computes the smoothed transfer function H(f) = System/Source and derives *bounded* EQ corrections. These are published as a new coefficient set. Analysis uses a 32768-point FFT (our own radix-2, `src/common/fft.c`, plan.md F5) with a hop of 8192 (341 ms window, 2.9 Hz bins, ≈ 11.7 analyses/s). This is the graded "intelligence" and is all our code. |
+| **analyzerd** | C17, `analysis/` | SCHED_OTHER, core 2 (`CPUAffinity=2` in the unit, plan.md F6) | Reads the ring and estimates the acoustic delay between Source and System (GCC-PHAT, `analysis/gccphat.c`). It then computes the smoothed transfer function H(f) = System/Source (`analysis/xfer.c`) from Source delayed by that amount (§4) and derives *bounded* EQ corrections. These are published as a new coefficient set. Analysis uses a 32768-point FFT (our own radix-2, `src/common/fft.c`, plan.md F5) with a hop of 8192 (341 ms window, 2.9 Hz bins, ≈ 11.7 analyses/s). H(f) is reduced to the EQ's 19 third-octave bands, with edges 100·2^(b/3) Hz up to 8 kHz (centres 112 Hz–7.2 kHz). This is the graded "intelligence" and is all our code. |
 | **ctld** | C17, `src/ctl/` | SCHED_OTHER, cores 0-1 | Control plane on a Unix domain socket: presets, limits, bypass, meters. It translates UI requests into parameter writes and is the only producer of the param block. It samples the status block at 20 Hz and serves meters to the ui. Always a separate daemon from the UI: the UI is Python and never maps shm, ctld is the sole producer of the shm param block, and CLAUDE.md keeps graded mechanisms out of Python. |
 | **ui** | Python, `ui/` | cores 0-1 | LAN web interface. It talks only to ctld's socket and never maps shm. It pushes meters to the browser over a WebSocket at 20 Hz. **No graded mechanism lives here.** |
 
@@ -229,8 +230,9 @@ Everything in this section is versioned under `os/` and `systemd/` and installed
 audiod creates all four segments; analyzerd and ctld only attach, and attach again by name
 if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
 - **audiod → analyzerd:** a lock-free SPSC ring of interleaved (Source, System) float32
-  frames, 2^17 frames long (1 MiB, ≈ 1.37 s: one FFT window plus the 100 ms delay search
-  plus analyzer jitter). audiod pushes 48 frames (384 B) per period at 2000 periods/s,
+  frames, 2^17 frames long (1 MiB, ≈ 1.37 s). That is slack for a late reader only.
+  analyzerd copies each 8192-frame hop out, and keeps the analysis window and the
+  delayed-Source history (§4) in its own 49152-frame buffer, not in the ring. audiod pushes 48 frames (384 B) per period at 2000 periods/s,
   i.e. 768 KB/s (target period size -- see §3 data-flow rates, 96 frames as fallback).
   If the analyzer falls behind, the *reader* drops frames and counts them. audiod never
   waits, which keeps the no-drop guarantee intact on the audio path. audiod stores a
@@ -311,12 +313,48 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
 - **No delay is added to the output.** The analyzer measures one total delay
   (audiod + converters + air) and delays its *own copy* of Source by that amount before
   comparing it with the mic. A deliberate speaker-alignment delay would be a user setting,
-  not compensation. If a lookahead limiter is used, its lookahead counts against the
+  not compensation.
+  - **Implemented (2026-12-02).** GCC-PHAT finds the delay by comparing both channels over
+    the same window. H(f) then compares the newest 32768 System frames with Source taken
+    that many frames earlier, from a 49152-frame history.
+  - The alignment is required, not optional. Over the same span, the cross spectrum is
+    scaled by the Hann window's autocorrelation ρ(d/N). Coherence would read ρ² (0.75 at
+    50 ms, 0.32 at 100 ms) and |H| would read ρ low (−1.2 dB, −5 dB). A coherence gate
+    near 0.5 would then never pass at large delays.
+  - The alignment is held between resets, because a change would rotate the phase of
+    new windows against the averaged cross spectrum. A delay move of more than 2 frames
+    resets H(f).
+  - The search covers the *total* delay, 0–100 ms (`AZ_MAX_LAG`). After the 6–8 ms
+    output path, the acoustic path can be at most about 92–94 ms, roughly 32 m. A longer
+    room needs a larger `AZ_MAX_LAG`. The buffer would allow up to about 170 ms.
+  - The practical ceiling is lower, set by GCC-PHAT's same-span windows: its peak falls
+    with delay. Measured on synthetic white noise (24 hops, α = 1/8), at −6 dB SNR:
+
+    | delay | 100 ms | 125 ms | 150 ms |
+    |---|---|---|---|
+    | GCC-PHAT peak | 0.59 | 0.43 | 0.28 |
+
+    At 150 ms the peak is below the 0.3 trust gate, so about 125 ms is the usable limit
+    with a 32768-point window. If a lookahead limiter is used, its lookahead counts against the
   latency budget, so keep it at ≤1 ms or leave it out.
 - Slow adaptation is a requirement, not just tolerated. The mic hears the system, so the
   EQ loop is a feedback loop. Keep it stable with heavy time smoothing, frequency smoothing
   (≈1/3-octave), a cap on boost (prefer cuts), and a freeze when the Source level is too
   low or too uncorrelated to trust.
+  - **The smoothing is implemented (2026-12-02, `analysis/xfer.h`).** The estimator is
+    H1 = Sxy/Sxx. It is unbiased for noise at the mic, and crowd and preamp noise are
+    exactly that. √(Syy/Sxx) would count that noise as speaker output.
+  - *Time:* per-bin exponential averaging of the complex Sxy, and of Sxx and Syy, with
+    α = 1/32 (≈ 2.7 s). The average has to come before any magnitude or band step: that
+    is what cancels the noise.
+  - *Frequency:* the 19 bands. Band gain = coherent mic power / Source power. Band
+    coherence = coherent mic power / total mic power. That coherence is the per-band
+    gate.
+  - The Source level gate (−50 dBFS per hop) and the GCC-PHAT peak gate (≥ 0.3) decide
+    whether a hop updates H(f) at all.
+  - The boost cap and the freeze belong to the EQ solver, which isn't written yet.
+  - Once coefficients publish, H(f) includes the applied EQ, because the ring carries
+    pre-EQ Source. The solver must divide it out, or reset H(f) on each publish.
 
 ## 5. Failure behaviour (soak-test relevant)
 - **analyzerd dies:** audiod keeps running on the last-good coefficients and systemd
@@ -436,7 +474,8 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
     segment contents.
   - *One generation per audiod start*, shared by all four segments: the previous gen
     (read from the old status block) + 1, or a clock seed if that header was bad.
-    Readers see `-ESTALE` (the ring's tells analyzerd to reset its delay estimate).
+    Readers see `-ESTALE` (the ring's tells analyzerd to reset its delay estimate and
+    H(f), since the output latency may have changed).
   - *analyzerd and ctld only attach.* They never exit over shm state (a permission error,
     `-EACCES`/`-EPERM`, is config, not state: analyzerd exits 21, and ctld's code is
     Aaron's, plan.md F10): they retry until
@@ -459,7 +498,7 @@ ui/                # Python LAN UI (non-graded)
 tools/             # Python capture/plot helpers (non-graded)
 os/                # cmdline.txt, config.txt fragments, nftables.conf, sshd_config.d/, rt-tune.sh, kernel/ (fallback build notes only)
 systemd/           # unit files, incl. rt-tune.service oneshot
-tests/             # unit tests (biquads, ring, delay estimator) on recorded/synthetic WAVs
+tests/             # unit tests (biquads, ring, delay estimator, H(f)) on synthetic in-memory signals
 ```
 
 ## 7. Hardware decisions (resolved 2026-10-16, revised for the UMC202HD) and follow-ups
@@ -467,8 +506,11 @@ tests/             # unit tests (biquads, ring, delay estimator) on recorded/syn
    and a low-frequency rolloff, and their output is low, so the UMC202HD's input 2 MIDAS
    preamp is run at roughly 50–60 dB of gain. analyzerd needs three things to cope:
    - an inverse mic-response curve, a small table taken from the mic's published response
-   - a limited band where corrections are trusted, roughly 100 Hz–8 kHz
-   - a coherence gate, so the preamp noise floor is never "corrected".
+   - a limited band where corrections are trusted, roughly 100 Hz–8 kHz. That band is
+     log2(80) × 3 ≈ 19 third-octaves, so it is exactly the EQ's 19 bands (edges
+     100·2^(b/3) Hz; the top edge, 8063 Hz, is capped at 8 kHz).
+   - a coherence gate, so the preamp noise floor is never "corrected". Per-band
+     coherence exists now (§4). The threshold is the EQ solver's.
 2. **Power and analog gain staging are now internal to the UMC202HD.** The custom board's
    supply-rail problems (Pi 5 V → preamp/ADC analog VCC filtering, the split-supply need
    for a mic preamp, the 3.3 V LDO dropout issue) no longer apply -- they were specific to

@@ -3,10 +3,11 @@
 Checkpoint needs (1) both sensors → real pipeline → real storage, (2) ≥1 menu mechanism.
 Transcripts deferred to final submission.
 
-**Status (2026-12-01):** audiod, analyzerd, storelog and `tools/storelog_dump.py` are
-written and pass the lab-box battery. analyzerd → storage log is verified on the lab box
-with a synthetic ring writer. Nothing has run on the Pi yet. `systemd/`, `ui/` and
-ctld's `main.c` don't exist.
+**Status (2026-12-02):** audiod, analyzerd, storelog and `tools/storelog_dump.py` are
+written and pass the lab-box battery. analyzerd → storage log was verified on the lab box
+(2026-12-01) with a synthetic ring writer; that writer isn't in the repo. H(f) was added
+2026-12-02 and passes the battery, but hasn't been re-run end to end through the ring.
+Nothing has run on the Pi yet. `systemd/`, `ui/` and ctld's `main.c` don't exist.
 
 ## Pi bring-up (only remaining checkpoint step)
 - Build natively on audioPiCS370 (no aarch64 sysroot, F12): rsync/clone, then
@@ -52,13 +53,43 @@ ctld's `main.c` don't exist.
   minimum checkpoint.
 - **F9 `dspunit` user**: needed before running under systemd.
 - **ctld `main.c`** (socket loop + param publish): needed for any processed-audio-out
-  demo.
+  demo, and for H(f) on the Pi. Until audiod unmutes, the mic hears no speaker.
+
+## H(f) (2026-12-02)
+- `analysis/xfer.{h,c}`: H1 = Sxy/Sxx, smoothed per bin (α = 1/32, ≈ 2.7 s). It is
+  reduced to 19 exact third-octave bands, with edges 100·2^(b/3) Hz up to 8 kHz.
+  - Band gain = coherent mic power / Source power.
+  - Band coherence = coherent / total mic power.
+  - Gains are absolute: they still include the mic response and preamp gain.
+- analyzerd keeps 49152 frames of history. H compares System over the newest 32768 frames
+  with Source delayed by the GCC-PHAT delay.
+  - Updates only when the GCC-PHAT peak is ≥ 0.3.
+  - The alignment is held. A move of more than 2 frames resets H.
+- Same-span coherence bias, fixed by this: it was the Hann ρ², not ((N−d)/N)².
+  - The real values are 0.75 at 50 ms and 0.32 at 100 ms.
+  - The old "0.80 at 50 ms" was a 4-window reading, biased upward.
+  - The log's coherence field now holds the aligned value. Payload stays v1.
+- **H needs the processed output in the room.** audiod stays muted until ctld publishes,
+  so on the Pi H waits for ctld `main.c`. For bring-up, split the desk feed to a powered
+  speaker instead. The delay then leaves out audiod's latency.
+- STATUS= shows the band gains relative to the trusted bands (coherence ≥ 0.5).
 
 ## Future work / known limits
-- Coherence reads low at large delays (≈ ((N−d)/N)², e.g. 0.80 at 50 ms) because both
-  windows cover the same span. Fix: delay analyzerd's own copy of Source
-  (ProposedStructure §4), which comes with H(f).
-- After checkpoint: H(f) smoothing, EQ solver, coefficient publishing.
+- EQ solver:
+  - inverse mic curve and level normalisation;
+  - boost cap and per-band freeze;
+  - coefficient publishing.
+  The ring carries pre-EQ Source, so once coefficients publish, H includes the applied
+  EQ. The solver must divide it out, or reset H on each publish.
+- Reverb longer than the 341 ms window lowers coherence and |H| a little at long-decay
+  (bass) frequencies.
+- The delay search covers the *total* delay, 0–100 ms. After the 6–8 ms output path,
+  rooms up to about 92–94 ms of acoustic path (≈ 32 m) are supported.
+  - Raising `AZ_MAX_LAG` works up to about 125 ms in practice. Beyond that, GCC-PHAT's
+    same-span peak falls under the 0.3 gate at −6 dB SNR: measured 0.43 at 125 ms and
+    0.28 at 150 ms (ProposedStructure §4).
+- plan.md F5 estimated about 3 FFTs per analysis. It is now 5 (≈ 150 MFLOP/s), still well
+  under 10% of a core.
 - C17: Input 2 gain range is 46.8 dB (spec 50-60), so the mic channel is quiet;
   analyzerd's −50 dBFS level gate applies to Source only for this reason.
 - Clean up `/dev/shm/dspunit-*` after any lab-box test run.

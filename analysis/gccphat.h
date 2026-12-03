@@ -1,5 +1,5 @@
 /* GCC-PHAT delay estimation between Source and System (ProposedStructure.md
- * §3, §7.1; HazelTempPlan.md step 3). This is the graded analysis: all ours,
+ * §3, §4, §7.1). This is the graded analysis: all ours,
  * on our own FFT (plan.md F5).
  *
  * Each update takes one window of n interleaved (Source, System) frames,
@@ -16,10 +16,14 @@
  *     before it is played). Parabolic interpolation gives a sub-frame lag.
  *   - coherence: the mean over in-band bins of |Sxy|^2 / (Sxx * Syy).
  *
- * Known limitation: the two windows cover the same time span, so at lag d
- * only n - d frames overlap. Coherence is biased down by roughly
- * ((n - d) / n)^2. Delaying our own copy of Source (§4) removes that, and
- * comes with H(f), after the checkpoint.
+ * Known limitation: the two windows cover the same time span, which is
+ * what lets the lag be found, but at lag d the cross spectrum is scaled by
+ * the Hann window's normalised autocorrelation rho(d / n). This coherence
+ * therefore reads about rho^2 when fully averaged: 0.75 at 50 ms and 0.32
+ * at 100 ms for n = 32768. With few windows averaged it reads higher, from
+ * small-sample bias. analyzerd doesn't log it: the logged coherence comes
+ * from xfer.h, which compares System with Source delayed by this lag
+ * (§4).
  *
  * Everything is allocated by gcc_init; gcc_update never allocates and
  * makes no syscalls. One struct gcc is for one thread at a time. */

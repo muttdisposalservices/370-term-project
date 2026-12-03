@@ -76,7 +76,9 @@ static void test_power_average(void) {
 }
 
 /* No estimate: delay and coherence are NaN and levels with no frames are 0.
- * With estimates: delay is the last, coherence the mean. */
+ * With estimates: delay is the last, coherence the mean of the aligned
+ * values added with summary_add_coherence. A delay estimate's own
+ * (same-span) coherence is not logged. */
 static void test_estimates(void) {
     struct summary s;
     uint8_t buf[SUMMARY_V1_LEN];
@@ -96,7 +98,20 @@ static void test_estimates(void) {
     summary_encode(&s, 0, 0, RATE, buf);
     TEST_EQ(get16(buf + 4), 2u);
     TEST_NEAR(getf32(buf + 40), 10.0, 1e-6); /* 960 frames at 96 kHz */
+    TEST_CHECK(isnan(getf32(buf + 44)));     /* no aligned estimate yet */
+
+    summary_add_coherence(&s, 0.5);
+    summary_add_coherence(&s, 0.7);
+    summary_encode(&s, 0, 0, RATE, buf);
     TEST_NEAR(getf32(buf + 44), 0.6, 1e-6);
+
+    /* Coherence without a delay estimate: delay NaN, coherence logged. */
+    summary_reset(&s);
+    summary_add_coherence(&s, 0.9);
+    summary_encode(&s, 0, 0, RATE, buf);
+    TEST_EQ(get16(buf + 4), 0u);
+    TEST_CHECK(isnan(getf32(buf + 40)));
+    TEST_NEAR(getf32(buf + 44), 0.9, 1e-6);
 }
 
 static void test_counters_and_reset(void) {
@@ -152,7 +167,7 @@ static void test_encode_exact(void) {
         0x02, 0x00, 0x00, 0x00,                         /* frames 2 */
     };
     static const float b[4] = { 0.5f, -0.25f, -0.5f, 0.25f };
-    struct gcc_est e = { .delay_frames = 96.0, .peak = 0.9, .coherence = 0.75 };
+    struct gcc_est e = { .delay_frames = 96.0, .peak = 0.9, .coherence = 0.25 };
     struct summary s;
     uint8_t buf[SUMMARY_V1_LEN + 1];
 
@@ -160,6 +175,7 @@ static void test_encode_exact(void) {
     summary_reset(&s);
     summary_add_levels(&s, b, 2, NULL);
     summary_add_estimate(&s, &e);
+    summary_add_coherence(&s, 0.75);
     summary_add_drop(&s, 12);
     summary_add_reset(&s);
     summary_add_reset(&s);

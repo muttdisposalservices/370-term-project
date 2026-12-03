@@ -10,7 +10,7 @@ seqlock: a sequence lock. The writer bumps a counter before and after each updat
 sd_notify wrapper: sd_notify() is how a daemon tells systemd "I'm ready" (READY=1) and "I'm still alive" (WATCHDOG=1). This is the "heartbeat within 60s" from CLAUDE.md. "Wrapper" means your own small function around it, so that every caller gets the error handling the rules require.
 analysis/
 delay est.: estimating how far the System signal lags behind Source, using cross-correlation or GCC-PHAT. In your design, Source is the clean input and System is what a measurement mic picks up from the room.
-transfer fn: the transfer function H(f) = System / Source per frequency. It describes how the speakers and room change the sound.
+transfer fn: the transfer function H(f) = System / Source per frequency. It describes how the speakers and room change the sound. It is computed as Sxy/Sxx (the cross spectrum over the Source power, averaged over time), not as a raw ratio, so mic-side noise averages out. It is reported per EQ band (analysis/xfer.h).
 EQ solver: turns H(f) into bounded correction filters.
 tests/
 biquads: second-order IIR filters, the standard building block for a parametric EQ. The name comes from the bi-quadratic transfer function.

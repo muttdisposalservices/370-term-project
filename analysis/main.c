@@ -1,5 +1,5 @@
 /* analyzerd: Source-vs-System analysis daemon (ProposedStructure.md §3,
- * plan.md F6, F10 (analyzerd), Mechanism D; HazelTempPlan.md step 3).
+ * §4, plan.md F6, F10 (analyzerd), Mechanism D).
  *
  * Glue only: the estimator (gccphat.c) and the summary (summary.c) are
  * pure and tested. This file owns the ring attachment, the analysis
@@ -10,9 +10,11 @@
  * SIGTERM/SIGINT are taken synchronously and stop it with exit 0.
  *
  * Per tick: attach the ring if needed (retry; exit 21 on a permission
- * error), read up to a few 8192-frame hops into the sliding 32768-frame
- * window, and run GCC-PHAT on each full window whose hop has Source above
- * the level gate. Once a second, append one summary record to the storage
+ * error), read up to a few 8192-frame hops into the sliding history, and
+ * run GCC-PHAT on the newest 32768 frames whenever the hop has Source above
+ * the level gate. Once the delay is trusted, the transfer function (xfer.c)
+ * compares that System window with Source delayed by it, taken from the
+ * same history. Once a second, append one summary record to the storage
  * log. Storage errors are counted and logged, never fatal.
  *
  * Exit codes are plan.md F10 (analyzerd), analyzerd_exit.h. */
@@ -21,6 +23,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <limits.h>
+#include <math.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -38,6 +41,7 @@
 #include "shm.h"
 #include "storelog.h"
 #include "summary.h"
+#include "xfer.h"
 
 #define AZ_RATE        96000.0
 #define AZ_N           32768u  /* analysis window (341 ms, F5) */
@@ -47,6 +51,11 @@
 #define AZ_BAND_LO_HZ  100.0   /* trusted band (§7.1) */
 #define AZ_BAND_HI_HZ  8000.0
 #define AZ_SRC_GATE    0.0031622776601683794 /* -50 dBFS Source RMS per hop */
+#define AZ_HIST        (AZ_N + 2u * AZ_HOP) /* window + delayed-Source history */
+#define AZ_H_ALPHA     (1.0 / 32.0) /* ≈ 2.7 s H(f) smoothing (§4: heavy) */
+#define AZ_PEAK_MIN    0.3     /* GCC-PHAT peak to trust the delay */
+#define AZ_REALIGN     2.0     /* frames of delay change that reset H(f) */
+#define AZ_TRUST_COH   0.5     /* band coherence shown as trusted (STATUS) */
 #define AZ_HOPS_PER_TICK 4u
 #define AZ_LOG_NAME    "levels.dlog"
 
@@ -61,6 +70,10 @@
 
 _Static_assert(AZ_N % AZ_HOP == 0, "window must be whole hops");
 _Static_assert(AZ_MAX_LAG < AZ_N / 2, "gcc_init needs max_lag < n / 2");
+_Static_assert(AZ_HIST % AZ_HOP == 0, "history must be whole hops");
+/* A delay estimate is at most max_lag + 0.5 frames, so lround gives at most
+ * max_lag + 1: the Source window that far back must still be in history. */
+_Static_assert(AZ_HIST - AZ_N > AZ_MAX_LAG + 1, "history must hold the delay");
 
 static struct {
     const char *dir;
@@ -74,12 +87,16 @@ static struct {
     uint64_t next_attach, last_data, next_replaced;
 
     /* analysis */
-    float *win;              /* AZ_N interleaved frames, oldest first */
+    float *win;              /* AZ_HIST interleaved frames, oldest first */
     float *hop;              /* AZ_HOP interleaved frames */
     size_t fill;             /* frames in win */
     struct gcc gcc;
     struct gcc_est last;
     int have_last;
+    struct xfer xf;
+    struct xfer_est hlast;
+    int have_h;
+    long h_delay;            /* frames H(f) is aligned by; -1 = not yet */
     struct summary sum;
 
     /* storage */
@@ -88,7 +105,7 @@ static struct {
     uint64_t store_fail;     /* records not written, since start */
 
     /* rate limits */
-    uint64_t lim_ring, lim_est, lim_store, lim_misc;
+    uint64_t lim_ring, lim_est, lim_align, lim_store, lim_misc;
 } g;
 
 __attribute__((format(printf, 2, 3)))
@@ -209,6 +226,14 @@ static void detach(void) {
     g.attached = 0;
 }
 
+/* Drops H(f) and its alignment: a new audiod may mean a new output
+ * latency, so the delay is found again before H(f) restarts. */
+static void reset_transfer(void) {
+    xfer_reset(&g.xf);
+    g.have_h = 0;
+    g.h_delay = -1;
+}
+
 static void attach_wait(int err, const char *why) {
     if (err != g.attach_err) {
         logmsg(SD_INFO, "waiting for audiod: ring %s (%s)", why, strerror(-err));
@@ -262,6 +287,7 @@ static int try_attach(uint64_t now) {
     g.next_replaced = now;
     gcc_reset(&g.gcc); /* a new segment means a new audiod */
     g.have_last = 0;
+    reset_transfer();
     logmsg(SD_INFO, "attached to ring %s (gen %u)", SHM_RING_NAME, g.rd.gen);
     notify("STATUS=analysing");
     return 0;
@@ -272,6 +298,52 @@ static void reset_window(void) {
     summary_add_reset(&g.sum);
 }
 
+/* Updates H(f) from System over the newest AZ_N frames and Source g.h_delay
+ * frames earlier, once this hop's delay estimate is trusted. The alignment
+ * is held between resets: changing it under the smoothed cross spectrum
+ * would rotate the phase of new windows against old ones (60° at 8 kHz
+ * for 2 frames) and cancel part of |H|. */
+static void transfer(uint64_t now, const struct gcc_est *est) {
+    struct xfer_est xe;
+    size_t start;
+    long d;
+    int r;
+
+    if (est->peak < AZ_PEAK_MIN)
+        return;
+    d = lround(est->delay_frames);
+    if (d < 0)
+        d = 0; /* -0.5 frames rounds away from zero */
+
+    if (g.h_delay < 0) {
+        g.h_delay = d;
+    } else if (fabs(est->delay_frames - (double)g.h_delay) > AZ_REALIGN) {
+        if (limit(&g.lim_align, now))
+            logmsg(SD_INFO, "delay moved %.2f -> %.2f ms: transfer estimate reset",
+                   (double)g.h_delay * 1000.0 / AZ_RATE,
+                   est->delay_frames * 1000.0 / AZ_RATE);
+        reset_transfer();
+        g.h_delay = d;
+        summary_add_reset(&g.sum);
+    }
+    if (g.fill < AZ_N + (size_t)g.h_delay)
+        return;
+
+    start = g.fill - AZ_N;
+    r = xfer_update(&g.xf, g.win + 2u * (start - (size_t)g.h_delay),
+                    g.win + 2u * start + 1u, 2u, &xe);
+    if (r == -ERANGE) {
+        summary_add_reset(&g.sum);
+        g.have_h = 0;
+        if (limit(&g.lim_est, now))
+            logmsg(SD_WARNING, "non-finite transfer state: estimate reset");
+        return;
+    }
+    g.hlast = xe;
+    g.have_h = 1;
+    summary_add_coherence(&g.sum, xe.coherence);
+}
+
 /* One hop has been read into g.hop. */
 static void on_hop(uint64_t now) {
     struct gcc_est est;
@@ -280,8 +352,9 @@ static void on_hop(uint64_t now) {
 
     summary_add_levels(&g.sum, g.hop, AZ_HOP, &src_rms);
 
-    if (g.fill == AZ_N) {
-        memmove(g.win, g.win + 2u * AZ_HOP, (size_t)(AZ_N - AZ_HOP) * 2u * sizeof(float));
+    if (g.fill == AZ_HIST) {
+        memmove(g.win, g.win + 2u * AZ_HOP,
+                (size_t)(AZ_HIST - AZ_HOP) * 2u * sizeof(float));
         g.fill -= AZ_HOP;
     }
     memcpy(g.win + 2u * g.fill, g.hop, (size_t)AZ_HOP * 2u * sizeof(float));
@@ -290,7 +363,9 @@ static void on_hop(uint64_t now) {
     if (g.fill < AZ_N || src_rms < AZ_SRC_GATE)
         return;
 
-    r = gcc_update(&g.gcc, g.win, &est);
+    /* GCC-PHAT compares both channels over the same, newest AZ_N frames:
+     * the lag it finds is what aligns them. */
+    r = gcc_update(&g.gcc, g.win + 2u * (g.fill - AZ_N), &est);
     if (r == -ERANGE) {
         summary_add_reset(&g.sum);
         g.have_last = 0;
@@ -301,6 +376,7 @@ static void on_hop(uint64_t now) {
     summary_add_estimate(&g.sum, &est);
     g.last = est;
     g.have_last = 1;
+    transfer(now, &est);
 }
 
 /* Reads up to AZ_HOPS_PER_TICK hops. Returns 0 or an exit code. */
@@ -347,8 +423,9 @@ static int drain(uint64_t now) {
             reset_window();
             gcc_reset(&g.gcc); /* the output latency may have changed */
             g.have_last = 0;
-            logmsg(SD_INFO, "audiod restarted (ring gen %u): window and "
-                   "estimator reset", g.rd.gen);
+            reset_transfer();
+            logmsg(SD_INFO, "audiod restarted (ring gen %u): window, "
+                   "estimator and transfer function reset", g.rd.gen);
             break;
 
         default:
@@ -363,16 +440,61 @@ static int drain(uint64_t now) {
 /* Main loop                                                             */
 /* ===================================================================== */
 
+/* Appends to buf at *len; output past size is cut off, never overrun. */
+__attribute__((format(printf, 4, 5)))
+static void append(char *buf, size_t size, size_t *len, const char *fmt, ...) {
+    va_list ap;
+    int r;
+
+    if (*len >= size)
+        return;
+    va_start(ap, fmt);
+    r = vsnprintf(buf + *len, size - *len, fmt, ap);
+    va_end(ap);
+    if (r < 0)
+        return;
+    *len += (size_t)r;
+    if (*len > size)
+        *len = size;
+}
+
+/* Delay, aligned coherence and the 19 band gains. The gains are shown
+ * relative to the coherence-weighted mean of the trusted bands: the
+ * absolute level holds the mic preamp gain, so only the shape means
+ * anything. Display only; the EQ solver does its own normalisation. */
 static void status_line(void) {
-    char buf[128];
+    char buf[384];
+    size_t len = 0;
+    double w = 0.0, m = 0.0;
 
     if (!g.attached)
         return;
-    if (g.have_last)
-        snprintf(buf, sizeof buf, "STATUS=analysing: delay %.2f ms, coherence %.2f",
-                 g.last.delay_frames * 1000.0 / AZ_RATE, g.last.coherence);
-    else
-        snprintf(buf, sizeof buf, "STATUS=analysing: no estimate yet (Source below gate?)");
+    if (!g.have_last) {
+        notify("STATUS=analysing: no estimate yet (Source below gate?)");
+        return;
+    }
+    append(buf, sizeof buf, &len, "STATUS=analysing: delay %.2f ms",
+           g.last.delay_frames * 1000.0 / AZ_RATE);
+    if (!g.have_h) {
+        append(buf, sizeof buf, &len, ", transfer: waiting for a trusted delay");
+        notify(buf);
+        return;
+    }
+
+    for (size_t b = 0; b < XFER_BANDS; b++) {
+        if (g.hlast.coh[b] >= AZ_TRUST_COH) {
+            w += g.hlast.coh[b];
+            m += g.hlast.coh[b] * g.hlast.gain_db[b];
+        }
+    }
+    append(buf, sizeof buf, &len, ", coherence %.2f, H dB rel (112 Hz-7.2 kHz):",
+           g.hlast.coherence);
+    for (size_t b = 0; b < XFER_BANDS; b++) {
+        if (w > 0.0 && g.hlast.coh[b] >= AZ_TRUST_COH)
+            append(buf, sizeof buf, &len, " %+.1f", g.hlast.gain_db[b] - m / w);
+        else
+            append(buf, sizeof buf, &len, " -");
+    }
     notify(buf);
 }
 
@@ -484,7 +606,8 @@ int main(int argc, char **argv) {
         return ANALYZERD_EXIT_INTERNAL;
     }
 
-    g.win = malloc((size_t)AZ_N * 2u * sizeof(float));
+    g.h_delay = -1;
+    g.win = malloc((size_t)AZ_HIST * 2u * sizeof(float));
     g.hop = malloc((size_t)AZ_HOP * 2u * sizeof(float));
     if (!g.win || !g.hop) {
         logmsg(SD_ERR, "analysis buffers: %s", strerror(ENOMEM));
@@ -494,6 +617,11 @@ int main(int argc, char **argv) {
                  AZ_BAND_LO_HZ, AZ_BAND_HI_HZ);
     if (r < 0) {
         logmsg(SD_ERR, "gcc_init: %s", strerror(-r));
+        goto cleanup;
+    }
+    r = xfer_init(&g.xf, AZ_N, AZ_H_ALPHA, AZ_RATE);
+    if (r < 0) {
+        logmsg(SD_ERR, "xfer_init: %s", strerror(-r));
         goto cleanup;
     }
 
@@ -508,6 +636,7 @@ cleanup:
     if (g.attached)
         detach();
     gcc_free(&g.gcc);
+    xfer_free(&g.xf);
     free(g.win);
     free(g.hop);
     return rc;
