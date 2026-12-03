@@ -28,7 +28,7 @@ CROSS_CC     = $(CROSS_PREFIX)gcc
 # that actually has those libs; not set up/verified yet.
 
 CSTD       = -std=c17 -Wall -Wextra -Werror
-CFLAGS     = $(CSTD) -g -Isrc/common -Isrc/ctl -MMD -MP
+CFLAGS     = $(CSTD) -g -O2 -Isrc/common -Isrc/ctl -MMD -MP
 ASAN_FLAGS = -fsanitize=address -fno-omit-frame-pointer
 
 LDLIBS_AUDIOD    = -lasound -lsystemd -lpthread -lm
@@ -84,29 +84,33 @@ ALL_CROSS_DEPS  = $(AUDIOD_OBJS_CROSS:.o=.d) $(CTLD_OBJS_CROSS:.o=.d) \
 ALL_TARGETS   :=
 CROSS_TARGETS :=
 
-ifneq ($(strip $(AUDIOD_OWN)),)
+ifneq ($(wildcard src/audio/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/audiod
 CROSS_TARGETS += $(BIN_CROSS)/audiod
 else
-$(info skipping audiod: no sources in src/audio/ yet)
+$(info skipping audiod: src/audio/main.c doesn't exist yet)
 endif
 
-ifneq ($(strip $(CTLD_OWN)),)
+ifneq ($(wildcard src/ctl/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/ctld
 CROSS_TARGETS += $(BIN_CROSS)/ctld
 else
-$(info skipping ctld: no sources in src/ctl/ yet)
+$(info skipping ctld: src/ctl/main.c doesn't exist yet)
 endif
 
-ifneq ($(strip $(ANALYZERD_OWN)),)
+ifneq ($(wildcard analysis/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/analyzerd
 CROSS_TARGETS += $(BIN_CROSS)/analyzerd
 else
-$(info skipping analyzerd: no sources in analysis/ yet)
+$(info skipping analyzerd: analysis/main.c doesn't exist yet)
 endif
 
 .PHONY: all test asan memcheck soakcheck deploy cross check-pi clean \
         audiod ctld analyzerd
+
+# -include above (needed so .d files are read before pattern rules below) would
+# otherwise hijack the default goal to whichever .o target a .d file names first.
+.DEFAULT_GOAL := all
 
 all: $(ALL_TARGETS)
 	@if [ -z "$(strip $(ALL_TARGETS))" ]; then echo "nothing to build yet"; fi
@@ -245,6 +249,8 @@ deploy: check-pi cross
 	@echo "  sudo cp $(DEPLOY_STAGING)/systemd/*.service /etc/systemd/system/"
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/udev/rules.d/*.rules /etc/udev/rules.d/"
 	@echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
+	@echo "  sudo cp $(DEPLOY_STAGING)/os/sysusers.d/*.conf /etc/sysusers.d/"
+	@echo "  sudo systemd-sysusers"
 	@echo "  sudo systemctl daemon-reload"
 	@echo "  # TODO: rt-tune.service doesn't exist in systemd/ yet -- add it once it lands"
 	@echo "  sudo systemctl enable --now rt-tune.service audiod analyzerd ctld"

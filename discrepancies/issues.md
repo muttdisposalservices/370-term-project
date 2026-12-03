@@ -33,8 +33,13 @@ this file. Aaron's C12 ctld-side review closed 2026-11-28 and has also left this
 Hazel's sides of C13, C14, C16, F1, F9, F10 (audiod, analyzerd) and F11 were
 decided the same day and are in plan.md. Aaron's hardware-check parts of C16, F1 and F11,
 plus F4, F14, H1, H3 and H4, were resolved on hardware on 2026-10-29/30 and have also left
-this file -- their evidence is in [resolved_issues.md](resolved_issues.md). Only the
-remaining open parts are listed below.
+this file -- their evidence is in [resolved_issues.md](resolved_issues.md). F13 was
+resolved 2026-12-02 (`-O2` added to `CFLAGS`, `make test`/`asan`/`memcheck` reconfirmed
+green) and has also left this file. F9's user-creation half was resolved the same day
+(`os/sysusers.d/dspunit.conf`); its `[HW CHECK]` half stays open below. D1, D3 and
+Aaron's stale-text items (old §6/§7) were rechecked 2026-12-02 against the current files
+and found already fixed by earlier edits that never got reflected here -- removed below,
+no new edit needed. Only the remaining open parts are listed below.
 
 IDs are kept from the earlier version (C8-C17, D1-D4, F1-F12; F3 became H1-H4) so
 references elsewhere still work. `:NN` references are to ProposedStructure.md unless
@@ -66,33 +71,22 @@ the other side reviews.
 - **[Aaron]** **[HW CHECK] H2. What is the real output-path latency?** Left over from
   decision C3 (plan.md). Do the DAC→ADC loopback impulse measurement to replace the
   ≈6-8 ms planning range.
-- **[Aaron]** **F13. Every build is unoptimised (`-O0`). SOFT.** (Makefile; it affects
-  audiod's RT loop, which is Hazel's.)
-  - `CFLAGS` (Makefile:31) has `-g` but no `-O` level, so native, cross and asan builds
-    all compile at GCC's default, `-O0`.
-  - audiod's RT loop runs every 0.5 ms on core 3: 19 float64 biquads, the limiter, a ring
-    push and the status seqlock write. At `-O0` nothing is inlined or vectorised, and
-    locals are spilled to the stack. That spends period budget the design doesn't account
-    for, and it can cause soak xruns that come from the build, not the design.
-  - Some `-Werror` warnings (e.g. `-Wmaybe-uninitialized`) only fire with optimisation
-    on. Code that passes now may stop building once `-O` is added, so it's cheaper to
-    switch early.
-  - **PROPOSED:** add `-O2` to `CFLAGS` (keep `-g`), so tests run the same code generation
-    the Pi does. No `-ffast-math`, because the biquads and limiter depend on IEEE
-    behaviour. After the change, Hazel re-runs `make test`, `make asan` and
-    `make memcheck`.
 
 ## 4. systemd units
 
-- **[Aaron]** **F9. Create the `dspunit` service user. SOFT.** Decided (plan.md F9): all
+- **[Aaron]** **F9. The `dspunit` service user. SOFT.** Decided (plan.md F9): all
   three daemons run as one system user, `dspunit`, not root. The units add the groups and
   limits.
-  - Create it in os/ as a *system* user (UID below 1000, no login shell), so logind's
-    `RemoveIPC` never deletes the segments. A `sysusers.d` fragment would keep it
-    versioned.
-  - **[HW CHECK]** Once audiod runs: if it exits 22 because `pthread_setschedparam` fails
-    with `EPERM` despite `LimitRTPRIO=80`, paste the kernel config's
-    `CONFIG_RT_GROUP_SCHED` line.
+  - **User creation: RESOLVED (2026-12-02).** `os/sysusers.d/dspunit.conf` creates it as a
+    *system* user (`systemd-sysusers --dry-run` confirmed UID/GID 986, under 1000), no
+    login shell (`/usr/sbin/nologin`), so logind's `RemoveIPC` never deletes the segments.
+    `Makefile`'s `deploy` target now prints the install step
+    (`cp .../sysusers.d/*.conf /etc/sysusers.d/` + `systemd-sysusers`) before
+    `daemon-reload`/`enable --now`, so the user exists before any unit referencing
+    `User=dspunit` starts.
+  - **[HW CHECK] Still outstanding.** Once audiod runs: if it exits 22 because
+    `pthread_setschedparam` fails with `EPERM` despite `LimitRTPRIO=80`, paste the kernel
+    config's `CONFIG_RT_GROUP_SCHED` line.
 - **[Aaron]** **F10. Exit codes for ctld. SOFT.** audiod's and analyzerd's tables are
   decided (plan.md F10, ProposedStructure.md §5). The scheme is 1 internal, 10-19
   restart, 20-29 config errors listed in `RestartPreventExitStatus`, and a code shared
@@ -117,15 +111,6 @@ the other side reviews.
   - Still open: Input 1 unverified, and 46.76 dB on Input 2 doesn't meet the spec as
     measured.
 
-## 6. Minor (doc fixes, re-checked 2026-10-28: all still present)
-
-- **[Aaron]** **D1. Text overlap in the schematic.** (Schematic.svg is the hardware wiring
-  diagram.) Schematic.svg:81 places the "TRS->XLR adapter cables" text at y=460, which is
-  the bottom edge of both output boxes (400+60). The text overlaps the box borders.
-- **[Aaron]** **D3. The audio path works without the mic.**
-  rework.md:30 says "nothing here works if either sensor is missing data". Without the
-  mic, only the analyzer freezes (§4 gate).
-
 ## 7. Stale text that will mislead whoever implements this
 
 - **[Hazel]** `images/dsp-architecture.png` needs re-exporting from `images/dsp-architecture.svg`
@@ -133,25 +118,10 @@ the other side reviews.
   (now CONFIRMED on real hardware instead of inferred from kernel version; see
   Components.md/ProposedStructure.md §1/os/VERIFY.md). No SVG-rendering tool was available
   to do the re-export in that session.
-- **[Aaron]** CtldOutline.md §2 still lists "fold ctld into the UI" as open. That was
-  settled by B12 (resolved_issues.md).
-- **[Aaron]** ProposedStructure.md:67 says "~0.67 ms period", which should now be 0.5 ms.
-  It's in the §2 RT-kernel/cyclictest bullet, which is os/ work.
-- **[Aaron]** rework.md §1 (:20) still names `nrpacks` as the period constraint, but C3
-  says it was removed in Linux 3.13. The real limit is snd-usb-audio's minimum period
-  (`snd_pcm_hw_params_get_period_size_min`).
-- Several files cite "issues.md C2/C6/C7". Those entries now live in plan.md:
-  - **[Aaron]** Makefile:257 (C7);
-  - **[Aaron]** os/VERIFY.md:30, 33 (C6, C7);
-  - **[Aaron]** os/rt-tune.sh:8, 31 (C6);
-  - **[Aaron]** rework.md:9, 20 (C6, C2).
 
 ## 8. By owner
 
 - **Aaron:**
-  - the unplug check in C13 (udev rule resolved 2026-10-30), C17, F12 and F13;
+  - the unplug check in C13 (udev rule resolved 2026-10-30), C17 and F12;
   - H2;
-  - creating the service user and the EPERM check (F9), and the ctld codes in F10;
-  - D1 and D3;
-  - the stale text in CtldOutline.md, ProposedStructure.md:67, rework.md (`nrpacks`
-    wording and its C2/C6 references), the Makefile and os/.
+  - the EPERM check (F9) and the ctld codes in F10.

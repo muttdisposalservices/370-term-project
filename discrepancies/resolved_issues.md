@@ -37,6 +37,34 @@ History only. Nothing here needs action.
 - **F14** (RT throttling vs. the busy-polling RT thread) was resolved on hardware on
   2026-10-29. Fully closed, with a reopen-if-the-soak-shows-it caveat.
 - **Aaron's OsOutline.md stale-text item** (issues.md §7) was fixed on 2026-10-29.
+- **F13** (unoptimised `-O0` builds) was resolved 2026-12-02: `-O2` added to `CFLAGS`
+  (Makefile), keeping `-g` and deliberately not adding `-ffast-math` (the biquads/limiter
+  depend on IEEE float behaviour). Verified on real Linux (WSL): `make`/`make all` build
+  cleanly, and `make test`, `make asan` and `make memcheck` all pass with no new
+  `-Werror` warnings from turning optimisation on.
+- **F9's user-creation half** was resolved 2026-12-02: `os/sysusers.d/dspunit.conf`
+  creates `dspunit` as a system user (`systemd-sysusers --dry-run` confirmed UID/GID 986,
+  under 1000), no login shell. `Makefile`'s `deploy` target prints the install step before
+  `daemon-reload`. F9's `[HW CHECK]` half (the `EPERM`/`CONFIG_RT_GROUP_SCHED` check) is
+  still open in issues.md.
+- **Two real Makefile bugs, found and fixed 2026-12-02** (not previously tracked as
+  issues, found by actually running `mingw32-make`/WSL `make` against the file):
+  - Bare `make` built the wrong thing: `-include`-ing the `.d` dependency files (needed
+    before the pattern rules) put a real target from a `.d` file ahead of `all:` in
+    parse order, silently hijacking GNU Make's default-goal selection. Fixed with
+    `.DEFAULT_GOAL := all`.
+  - `make all` would fail linking `ctld`: the `ifneq ($(strip $(CTLD_OWN)),)` guard only
+    checked that *some* `.c` file existed in `src/ctl/`, not that `main.c` did, so it
+    queued up a link with no `main()` as soon as `ctldproto.c`/`ctldstate.c` landed.
+    Fixed by checking `$(wildcard src/ctl/main.c)` (and the matching audiod/analyzerd
+    checks, for consistency) instead.
+- **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
+  the Schematic.svg text-overlap, rework.md's "works without the mic" wording,
+  CtldOutline.md §2, ProposedStructure.md:67, rework.md's `nrpacks` wording, and the
+  Makefile/VERIFY.md/rt-tune.sh "issues.md C2/C6/C7" references) were rechecked
+  2026-12-02 and found **already fixed** in the current files -- by edits made at some
+  point after the 2026-10-28 recheck that never got reflected back into issues.md. No new
+  edit was needed; issues.md itself was the only thing out of date.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.

@@ -38,5 +38,6 @@ may live there.
 - Multi-file or algorithmic change: plan first, wait for approval.
 - Hardware bugs: paste real evidence (dmesg, timing capture,
 /proc/interrupts). No fixes proposed from a verbal description.
+- Always explain changes
 ## Useful bits
 the rasberry pi's hostname: audioPiCS370
