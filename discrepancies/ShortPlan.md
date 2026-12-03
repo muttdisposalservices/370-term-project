@@ -129,11 +129,11 @@ Transcripts deferred to final submission.
   - on any xrun, bad exit or crash: `dmesg` and `/proc/asound/cards`.
 
 ### Urgent, not checkpoint
-- **SSH private key committed** (`raspberrypi_key`, 5c4d9d2). **RESOLVED (2026-12-03)
-  except history.** Never actually trusted on the Pi (only `aaron@UNNAMED-ENGINE` is in
-  `authorized_keys`). `git rm`'d + added key patterns to `.gitignore`. History still has
-  it (repo is public) -- purging needs `filter-repo` + force-push; left as Aaron's call,
-  not urgent since it was never live.
+- **SSH private key committed** (`raspberrypi_key`, 5c4d9d2). **RESOLVED (2026-12-03),
+  including history.** Never actually trusted on the Pi. `git rm`'d + added key patterns
+  to `.gitignore`. **Decided: no history purge.** It was never a live credential, so a
+  `filter-repo` + force-push buys nothing worth the disruption (rewriting published
+  history, every collaborator re-cloning). Left in history as-is.
 - **Hazel's access:** department machines, not a personal one -- using password auth for
   now (matches current Pi state; key-only isn't deployed yet). Revisit before final demo.
 

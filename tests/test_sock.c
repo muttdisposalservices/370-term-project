@@ -46,6 +46,19 @@ static void clear_dir(void) {
     TEST_EQ(closedir(d), 0);
 }
 
+/* strncpy here would trigger -Wstringop-truncation (it can't guarantee
+ * NUL-termination when path is >= sizeof(sun_path)) -- same reasoning as
+ * sock.c's own length-checked memcpy. Every path this test builds is well
+ * under the limit, so the check is just a TEST_CHECK, not a real path. */
+static void set_sun_path(struct sockaddr_un *addr, const char *path) {
+    size_t len = strlen(path);
+
+    TEST_CHECK(len < sizeof(addr->sun_path));
+    memset(addr, 0, sizeof *addr);
+    addr->sun_family = AF_UNIX;
+    memcpy(addr->sun_path, path, len + 1);
+}
+
 /* A plain blocking AF_UNIX client, playing "ui". */
 static int connect_client(const char *path) {
     struct sockaddr_un addr;
@@ -53,9 +66,7 @@ static int connect_client(const char *path) {
 
     if (fd < 0)
         return -1;
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    set_sun_path(&addr, path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
         close(fd);
         return -1;
@@ -443,9 +454,7 @@ static void test_pending_reply_rejected_without_corrupting(void) {
      * client's) receive buffer, not the sender's own. */
     TEST_EQ(setsockopt(client, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf), 0);
     TEST_EQ(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv), 0);
-    memset(&addr, 0, sizeof addr);
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    set_sun_path(&addr, path);
     TEST_EQ(connect(client, (struct sockaddr *)&addr, sizeof addr), 0);
     sock_server_accept(&srv);
 
