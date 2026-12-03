@@ -78,4 +78,5 @@ Pushing to repo.
 - Pushed against plan documents to start condensing info and shrinking overall repo size. Will also push against images to make sure they're up to date.
 
 # 12/2 [Hazel]
-- Asked for walkthrough of transfer function smoothing and how this would impact high-delay coherence management. Decided H(f) biquad layout to be 100-8kHz and waited on updating logging payload until after EQ solving for smaller diff + project chunk. Wrote transfer function xfer header and implementation + tests. Updated analysis main.c. Updated docs. Make, tests, asan, memcheck pass.
+- Asked for walkthrough of transfer function smoothing and how this would impact high-delay coherence management. Decided H(f) biquad layout to be 100-8kHz and waited on updating logging payload until after EQ solving for smaller diff + project chunk. Wrote transfer function xfer header and implementation + tests. Updated analysis main.c. Updated docs. Make, tests, asan, memcheck pass. Committed.
+- Moved on to the EQ solver. Rerouted audiod EQ processing, provided mic model, and noted a status block struct update for Aaron. Wrote EQ design and solution implementation + tests, added an inverse mic curve file, and updated analysis main. Updated docs and committed.

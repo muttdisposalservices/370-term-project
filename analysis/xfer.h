@@ -32,8 +32,8 @@
  * includes 8 kHz.
  *
  * gain_db is absolute: it still holds the mic's response and the preamp
- * gain. Removing those, and the applied EQ once coefficients publish, is
- * the EQ solver's job.
+ * gain. Removing those is the EQ solver's job (eqsolve.h). The applied EQ
+ * never shows up: analyzerd passes Source through it before this sees it.
  *
  * Everything is allocated by xfer_init; xfer_update never allocates and
  * makes no syscalls. One struct xfer is for one thread at a time. */

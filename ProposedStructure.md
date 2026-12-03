@@ -352,13 +352,32 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
     gate.
   - The Source level gate (−50 dBFS per hop) and the GCC-PHAT peak gate (≥ 0.3) decide
     whether a hop updates H(f) at all.
-  - The boost cap and the freeze belong to the EQ solver, which isn't written yet.
-  - Once coefficients publish, H(f) includes the applied EQ, because the ring carries
-    pre-EQ Source. The solver must divide it out, or reset H(f) on each publish.
+  - **The EQ solver is implemented (2026-12-02, `analysis/eqsolve.h`, `eqdesign.h`).**
+  - *Applied EQ.* The ring carries pre-EQ Source, so analyzerd runs its own copy of
+    Source through the EQ it last published (flat after an audiod start) before GCC-PHAT
+    and H(f) see it. H(f) then measures room + mic only, whatever the EQ does, so it
+    needs neither a reset nor a divide-out on publish. Dividing out would lag H's 2.7 s
+    memory. A reset would restart from one window, which reads coherence exactly 1 in
+    every band.
+  - *Solver*, per call: a warm-up of 64 H updates since its last reset; a per-band freeze
+    below coherence 0.5 (fewer than 10 trusted bands: no change); the mic curve
+    subtracted; the level removed by the coherence-weighted mean; the target clamped to
+    −12 / +3 dB; at most 1 dB of movement per band per publish, with a 0.25 dB deadband;
+    at most one publish a second.
+  - *Design.* One RBJ peaking biquad per band at its geometric centre, Q 2.87 (half an
+    octave, 1.5× the band spacing). Neighbours overlap, so the filter gains come from
+    solving a 19×19 interaction matrix, then one correction pass. Measured: 0.05 dB
+    error at the centres on random targets inside the caps, and 0.6 dB on the worst
+    shape the caps allow. A constant −12 dB target ripples between −12.2 and −11.4 dB.
+    With one-band-wide filters (Q 4.32), the ripple would reach −9.8 dB.
+  - Lab-box closed loop (synthetic room, −26 dB, −30 dB mic noise, 4× real time): within
+    0.3 dB of the target in every band after 6 publishes, and republished at once after
+    a simulated audiod restart.
 
 ## 5. Failure behaviour (soak-test relevant)
 - **analyzerd dies:** audiod keeps running on the last-good coefficients and systemd
-  restarts the analyzer. Audio is unaffected.
+  restarts the analyzer. Audio is unaffected until the new analyzerd attaches. It
+  doesn't know what audiod is running, so it republishes flat and converges again.
 - **audiod dies:** no GPIO mute pin exists on the UMC202HD, so audiod mutes by writing
   silence to the ALSA playback buffer before teardown, and after restart stays muted until
   the unmute gate below passes. This protects drivers from pops and DC without a hardware

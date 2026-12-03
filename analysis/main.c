@@ -17,6 +17,13 @@
  * same history. Once a second, append one summary record to the storage
  * log. Storage errors are counted and logged, never fatal.
  *
+ * EQ: each hop's Source is run through the EQ audiod applies (the last
+ * coefficients we published; flat after an audiod start) before it enters
+ * the history, so H(f) measures room + mic, never the EQ. The solver
+ * (eqsolve.c) turns H(f) into band gains, eqdesign.c turns those into
+ * biquads, and they are published to /dspunit-coeff at most once a second.
+ * An audiod restart, or our own, republishes the current gains.
+ *
  * Exit codes are plan.md F10 (analyzerd), analyzerd_exit.h. */
 #define _GNU_SOURCE
 
@@ -36,11 +43,16 @@
 #include <systemd/sd-daemon.h>
 
 #include "analyzerd_exit.h"
+#include "biquad.h"
+#include "eqdesign.h"
+#include "eqsolve.h"
 #include "gccphat.h"
+#include "miccurve.h"
 #include "ring.h"
 #include "shm.h"
 #include "storelog.h"
 #include "summary.h"
+#include "tbuf.h"
 #include "xfer.h"
 
 #define AZ_RATE        96000.0
@@ -67,6 +79,7 @@
 #define AZ_WD_NS       (5ull * NS_PER_S)   /* WATCHDOG=1 (WatchdogSec=10) */
 #define AZ_REOPEN_NS   (5ull * NS_PER_S)   /* storage log open retry */
 #define AZ_LIMIT_NS    (10ull * NS_PER_S)  /* rate-limited log lines */
+#define AZ_PUBLISH_NS  (1ull * NS_PER_S)   /* at most one EQ publish (§3) */
 
 _Static_assert(AZ_N % AZ_HOP == 0, "window must be whole hops");
 _Static_assert(AZ_MAX_LAG < AZ_N / 2, "gcc_init needs max_lag < n / 2");
@@ -97,7 +110,23 @@ static struct {
     struct xfer_est hlast;
     int have_h;
     long h_delay;            /* frames H(f) is aligned by; -1 = not yet */
+    unsigned long h_updates; /* H(f) updates since its last reset */
     struct summary sum;
+
+    /* EQ */
+    struct eq_design eqd;
+    struct shm_seg cseg;
+    struct tbuf_producer prod;
+    int c_attached;
+    uint64_t next_c_attach;
+    int need_publish;        /* republish eq_db: audiod is on something else */
+    uint64_t next_publish;
+    uint64_t publishes;      /* since start */
+    double eq_db[EQ_BANDS];  /* band gains of the last publish */
+    struct eq_coefs eq_cur;  /* what audiod applies, as far as we know */
+    struct eq_state eqs;     /* the Source copy's filter state */
+    double *src_eq;          /* AZ_HOP Source samples being filtered */
+    enum eqs_result eq_result;
 
     /* storage */
     struct storelog log;
@@ -105,7 +134,7 @@ static struct {
     uint64_t store_fail;     /* records not written, since start */
 
     /* rate limits */
-    uint64_t lim_ring, lim_est, lim_align, lim_store, lim_misc;
+    uint64_t lim_ring, lim_est, lim_align, lim_store, lim_misc, lim_eq;
 } g;
 
 __attribute__((format(printf, 2, 3)))
@@ -214,6 +243,137 @@ static void store_record(uint64_t now) {
 }
 
 /* ===================================================================== */
+/* EQ coefficient block (ProposedStructure.md §3): we are its producer   */
+/* ===================================================================== */
+
+static void coeff_detach(void) {
+    int r;
+
+    if (!g.cseg.base)
+        return;
+    r = shm_seg_close(&g.cseg);
+    if (r < 0)
+        logmsg(SD_ERR, "shm close %s: %s", SHM_COEFF_NAME, strerror(-r));
+    memset(&g.cseg, 0, sizeof(g.cseg));
+    g.c_attached = 0;
+}
+
+/* A new audiod starts on a flat EQ and waits for our republish (§5): the
+ * Source copy goes flat with it, and the coeff block is attached again. */
+static void audiod_new(void) {
+    coeff_detach();
+    eq_flat(&g.eq_cur);
+    eq_reset(&g.eqs);
+}
+
+/* Returns 0 (attached, or retrying later) or an exit code. On attach, the
+ * current gains are queued for republishing. */
+static int coeff_attach(uint64_t now) {
+    int r;
+
+    if (now < g.next_c_attach)
+        return 0;
+    g.next_c_attach = now + AZ_ATTACH_NS;
+
+    r = shm_seg_attach(&g.cseg, SHM_COEFF_NAME, tbuf_bytes(sizeof(struct eq_coefs)), 1);
+    if (r == -EACCES || r == -EPERM) {
+        logmsg(SD_ERR, "coeff block %s: %s (not running as the segment's owner, or "
+               "a foreign segment; F9)", SHM_COEFF_NAME, strerror(-r));
+        return ANALYZERD_EXIT_SHM_PERM;
+    }
+    if (r == -ENOENT || r == -EPROTO) {
+        memset(&g.cseg, 0, sizeof(g.cseg));
+        if (limit(&g.lim_eq, now))
+            logmsg(SD_INFO, "waiting for audiod: coeff block %s (%s)", SHM_COEFF_NAME,
+                   strerror(-r));
+        return 0;
+    }
+    if (r < 0) {
+        memset(&g.cseg, 0, sizeof(g.cseg));
+        logmsg(SD_ERR, "coeff block %s: attach: %s", SHM_COEFF_NAME, strerror(-r));
+        return ANALYZERD_EXIT_INTERNAL;
+    }
+
+    r = tbuf_producer_attach(&g.prod, g.cseg.base, sizeof(struct eq_coefs));
+    if (r == -EPROTO || r == -EAGAIN) {
+        /* Header not initialised yet, or audiod mid-swap: try again soon. */
+        coeff_detach();
+        if (r == -EAGAIN)
+            g.next_c_attach = now;
+        return 0;
+    }
+    if (r < 0) {
+        logmsg(SD_ERR, "coeff block producer attach: %s", strerror(-r));
+        coeff_detach();
+        return ANALYZERD_EXIT_INTERNAL;
+    }
+    g.c_attached = 1;
+    g.need_publish = 1;
+    logmsg(SD_INFO, "attached to coeff block %s (gen %u)", SHM_COEFF_NAME, g.prod.gen);
+    return 0;
+}
+
+/* Designs db, publishes it, and moves the Source copy onto it. Returns 0,
+ * or -errno with the published state unchanged. */
+static int publish(const double db[EQ_BANDS], uint64_t now) {
+    struct eq_coefs c;
+    int r = eqd_solve(&g.eqd, db, &c);
+
+    if (r < 0) {
+        /* The solver's caps keep every target solvable: a bug if seen. */
+        if (limit(&g.lim_eq, now))
+            logmsg(SD_ERR, "EQ design refused the band gains: %s", strerror(-r));
+        return r;
+    }
+    memcpy(tbuf_producer_slot(&g.prod), &c, sizeof c);
+    r = tbuf_publish(&g.prod);
+    if (r == -ESTALE) {
+        logmsg(SD_INFO, "coeff block re-initialised (audiod restarted): reattaching");
+        audiod_new();
+        g.next_c_attach = now;
+        return r;
+    }
+    if (r < 0) {
+        if (limit(&g.lim_eq, now))
+            logmsg(SD_ERR, "coeff publish: %s", strerror(-r));
+        return r;
+    }
+    g.eq_cur = c;
+    memcpy(g.eq_db, db, sizeof g.eq_db);
+    g.need_publish = 0;
+    g.publishes++;
+    g.next_publish = now + AZ_PUBLISH_NS;
+    return 0;
+}
+
+/* Runs the Source half of g.hop through the EQ audiod applies. */
+static void eq_source(void) {
+    int bad = 0;
+
+    for (size_t i = 0; i < AZ_HOP; i++)
+        g.src_eq[i] = (double)g.hop[2u * i];
+    eq_process(&g.eq_cur, &g.eqs, g.src_eq, AZ_HOP);
+    for (size_t i = 0; i < AZ_HOP; i++) {
+        if (!isfinite(g.src_eq[i]))
+            bad = 1;
+        g.hop[2u * i] = (float)g.src_eq[i];
+    }
+    if (bad)
+        eq_reset(&g.eqs); /* a NaN in y1/y2 would recirculate */
+}
+
+/* At most once a second, once H(f) is trusted: one solver step. */
+static void solve(uint64_t now, const struct xfer_est *xe) {
+    double next[EQ_BANDS];
+
+    if (!g.c_attached || g.need_publish || now < g.next_publish)
+        return;
+    g.eq_result = eqs_step(xe, g.h_updates, mic_curve_db, g.eq_db, next);
+    if (g.eq_result == EQS_MOVED)
+        publish(next, now);
+}
+
+/* ===================================================================== */
 /* Ring                                                                  */
 /* ===================================================================== */
 
@@ -224,6 +384,7 @@ static void detach(void) {
         logmsg(SD_ERR, "shm close %s: %s", SHM_RING_NAME, strerror(-r));
     memset(&g.seg, 0, sizeof(g.seg));
     g.attached = 0;
+    coeff_detach(); /* a replaced ring means a replaced coeff block */
 }
 
 /* Drops H(f) and its alignment: a new audiod may mean a new output
@@ -232,6 +393,8 @@ static void reset_transfer(void) {
     xfer_reset(&g.xf);
     g.have_h = 0;
     g.h_delay = -1;
+    g.h_updates = 0;
+    g.eq_result = EQS_WARMING_UP;
 }
 
 static void attach_wait(int err, const char *why) {
@@ -288,6 +451,7 @@ static int try_attach(uint64_t now) {
     gcc_reset(&g.gcc); /* a new segment means a new audiod */
     g.have_last = 0;
     reset_transfer();
+    audiod_new();
     logmsg(SD_INFO, "attached to ring %s (gen %u)", SHM_RING_NAME, g.rd.gen);
     notify("STATUS=analysing");
     return 0;
@@ -295,6 +459,7 @@ static int try_attach(uint64_t now) {
 
 static void reset_window(void) {
     g.fill = 0;
+    eq_reset(&g.eqs); /* the Source stream is discontinuous */
     summary_add_reset(&g.sum);
 }
 
@@ -335,13 +500,16 @@ static void transfer(uint64_t now, const struct gcc_est *est) {
     if (r == -ERANGE) {
         summary_add_reset(&g.sum);
         g.have_h = 0;
+        g.h_updates = 0; /* xfer_update reset its state */
         if (limit(&g.lim_est, now))
             logmsg(SD_WARNING, "non-finite transfer state: estimate reset");
         return;
     }
     g.hlast = xe;
     g.have_h = 1;
+    g.h_updates++;
     summary_add_coherence(&g.sum, xe.coherence);
+    solve(now, &xe);
 }
 
 /* One hop has been read into g.hop. */
@@ -351,6 +519,9 @@ static void on_hop(uint64_t now) {
     int r;
 
     summary_add_levels(&g.sum, g.hop, AZ_HOP, &src_rms);
+    /* Levels and the gate use raw Source; GCC-PHAT and H(f) see it as
+     * audiod sent it, through the EQ. */
+    eq_source();
 
     if (g.fill == AZ_HIST) {
         memmove(g.win, g.win + 2u * AZ_HOP,
@@ -424,8 +595,9 @@ static int drain(uint64_t now) {
             gcc_reset(&g.gcc); /* the output latency may have changed */
             g.have_last = 0;
             reset_transfer();
+            audiod_new();
             logmsg(SD_INFO, "audiod restarted (ring gen %u): window, "
-                   "estimator and transfer function reset", g.rd.gen);
+                   "estimator and transfer function reset, EQ to republish", g.rd.gen);
             break;
 
         default:
@@ -461,9 +633,10 @@ static void append(char *buf, size_t size, size_t *len, const char *fmt, ...) {
 /* Delay, aligned coherence and the 19 band gains. The gains are shown
  * relative to the coherence-weighted mean of the trusted bands: the
  * absolute level holds the mic preamp gain, so only the shape means
- * anything. Display only; the EQ solver does its own normalisation. */
+ * anything. Display only; the EQ solver does its own normalisation. Then
+ * the solver's state and the applied EQ gains. */
 static void status_line(void) {
-    char buf[384];
+    char buf[768];
     size_t len = 0;
     double w = 0.0, m = 0.0;
 
@@ -495,6 +668,14 @@ static void status_line(void) {
         else
             append(buf, sizeof buf, &len, " -");
     }
+    if (!g.c_attached) {
+        append(buf, sizeof buf, &len, "; EQ: waiting for the coeff block");
+    } else {
+        append(buf, sizeof buf, &len, "; EQ %s (%llu published), dB:",
+               eqs_result_str(g.eq_result), (unsigned long long)g.publishes);
+        for (size_t b = 0; b < EQ_BANDS; b++)
+            append(buf, sizeof buf, &len, " %+.1f", g.eq_db[b]);
+    }
     notify(buf);
 }
 
@@ -523,6 +704,10 @@ static int run(void) {
         now = now_ns();
         if (!g.attached && (r = try_attach(now)) != 0)
             return r;
+        if (g.attached && !g.c_attached && (r = coeff_attach(now)) != 0)
+            return r;
+        if (g.c_attached && g.need_publish)
+            publish(g.eq_db, now);
         if (g.attached && (r = drain(now)) != 0)
             return r;
 
@@ -609,7 +794,8 @@ int main(int argc, char **argv) {
     g.h_delay = -1;
     g.win = malloc((size_t)AZ_HIST * 2u * sizeof(float));
     g.hop = malloc((size_t)AZ_HOP * 2u * sizeof(float));
-    if (!g.win || !g.hop) {
+    g.src_eq = malloc((size_t)AZ_HOP * sizeof(double));
+    if (!g.win || !g.hop || !g.src_eq) {
         logmsg(SD_ERR, "analysis buffers: %s", strerror(ENOMEM));
         goto cleanup;
     }
@@ -624,6 +810,14 @@ int main(int argc, char **argv) {
         logmsg(SD_ERR, "xfer_init: %s", strerror(-r));
         goto cleanup;
     }
+    r = eqd_init(&g.eqd, AZ_RATE);
+    if (r < 0) {
+        logmsg(SD_ERR, "eqd_init: %s", strerror(-r));
+        goto cleanup;
+    }
+    eq_flat(&g.eq_cur);
+    g.eq_result = EQS_WARMING_UP;
+    logmsg(SD_INFO, "mic curve: %s", mic_curve_model);
 
     /* First open now, so a restart logs its recovery right away. */
     store_open(now_ns());
@@ -635,9 +829,11 @@ cleanup:
     store_close();
     if (g.attached)
         detach();
+    coeff_detach();
     gcc_free(&g.gcc);
     xfer_free(&g.xf);
     free(g.win);
     free(g.hop);
+    free(g.src_eq);
     return rc;
 }

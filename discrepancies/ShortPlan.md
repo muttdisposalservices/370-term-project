@@ -7,6 +7,8 @@ Transcripts deferred to final submission.
 written and pass the lab-box battery. analyzerd → storage log was verified on the lab box
 (2026-12-01) with a synthetic ring writer; that writer isn't in the repo. H(f) was added
 2026-12-02 and passes the battery, but hasn't been re-run end to end through the ring.
+The EQ solver and coefficient publishing were added 2026-12-02. They pass the battery and
+a lab-box closed-loop run, with a scratch harness standing in for audiod (not in the repo).
 Nothing has run on the Pi yet. `systemd/`, `ui/` and ctld's `main.c` don't exist.
 
 ## Pi bring-up (only remaining checkpoint step)
@@ -53,7 +55,24 @@ Nothing has run on the Pi yet. `systemd/`, `ui/` and ctld's `main.c` don't exist
   minimum checkpoint.
 - **F9 `dspunit` user**: needed before running under systemd.
 - **ctld `main.c`** (socket loop + param publish): needed for any processed-audio-out
-  demo, and for H(f) on the Pi. Until audiod unmutes, the mic hears no speaker.
+  demo, and for H(f) and the EQ loop on the Pi. Until audiod unmutes, the mic hears no
+  speaker.
+- **Bypass is invisible to analyzerd (review).** analyzerd filters its copy of Source
+  through the EQ it published, assuming audiod applies it. With ctld's bypass on, audiod
+  skips the EQ, so the solver treats the missing EQ as a change in the room. The
+  −12/+3 dB caps bound the damage, but the result is still wrong.
+  - Proposed fix: audiod reports the bypass it applies in `status_block`, and analyzerd
+    freezes the solver (and stops filtering) while bypass is on.
+  - That changes the 80 B status layout ctld reads, so it needs Aaron's agreement.
+- **Mic: AT2020 vs phantom power (review).** The mic is now an Audio-Technica AT2020 (may
+  change). It is a condenser and needs +48 V. Components.md keeps +48 V off because the
+  UMC202HD's phantom supply is shared with input 1, the desk line feed. Decide on one:
+  - phantom on, after checking that the desk output tolerates it;
+  - a dynamic mic;
+  - an inline phantom supply on the mic lead only.
+  - Either way, update Components.md and ProposedStructure §7.1. Those still describe a
+    dynamic mic run at 50-60 dB of preamp gain. A condenser would also ease C17 (quiet
+    mic channel).
 
 ## H(f) (2026-12-02)
 - `analysis/xfer.{h,c}`: H1 = Sxy/Sxx, smoothed per bin (α = 1/32, ≈ 2.7 s). It is
@@ -74,13 +93,36 @@ Nothing has run on the Pi yet. `systemd/`, `ui/` and ctld's `main.c` don't exist
   speaker instead. The delay then leaves out audiod's latency.
 - STATUS= shows the band gains relative to the trusted bands (coherence ≥ 0.5).
 
+## EQ solver (2026-12-02)
+- `analysis/eqsolve.{h,c}` (policy), `eqdesign.{h,c}` (biquads), `miccurve.{h,c}`
+  (table). Details are in ProposedStructure §4.
+- **Applied EQ:** analyzerd filters its own copy of Source through the EQ it published
+  (flat after an audiod start). H then never contains the EQ, so there is no divide-out
+  and no reset on publish.
+- **Solver policy:**
+  - warm-up of 64 H updates;
+  - freeze below coherence 0.5, and no change with fewer than 10 trusted bands;
+  - mic curve, then level removed by the coherence-weighted mean;
+  - caps −12 / +3 dB;
+  - 1 dB per band per publish, 0.25 dB deadband, at most one publish a second.
+- **Design:** RBJ peaking filters, Q 2.87, interaction-matrix solve plus one correction
+  pass. The 0.05 dB centre error and the ripple figures are in §4.
+- **Lab-box closed loop** (scratch harness as audiod, synthetic room, 4× real time):
+  within 0.3 dB of the target after 6 publishes, and republished immediately after a
+  simulated audiod restart.
+- **On the Pi it waits on ctld `main.c`.** The split-feed workaround for H plays raw
+  Source, so the EQ loop can't close through it.
+- STATUS= adds the solver state, the publish count and the applied band gains.
+
 ## Future work / known limits
-- EQ solver:
-  - inverse mic curve and level normalisation;
-  - boost cap and per-band freeze;
-  - coefficient publishing.
-  The ring carries pre-EQ Source, so once coefficients publish, H includes the applied
-  EQ. The solver must divide it out, or reset H on each publish.
+- **Mic curve is flat (uncalibrated).** `miccurve.c` is all zeros for the AT2020. Fill
+  it in from the published response, or measure it, before trusting the absolute shape.
+- **analyzerd restart drops the correction.** A new analyzerd can't know what audiod is
+  running, so it republishes flat and converges again: about 1 dB a second after its
+  warm-up. Persisting the gains in the state dir would fix this.
+- **Bypass is not seen by analyzerd.** See Aaron's open items.
+- **Centre vs band:** the design matches the centres, but H reads power averages over the
+  band. On a peaky room the residual is about the deadband (0.3 dB measured).
 - Reverb longer than the 341 ms window lowers coherence and |H| a little at long-decay
   (bass) frequencies.
 - The delay search covers the *total* delay, 0–100 ms. After the 6–8 ms output path,
@@ -88,8 +130,9 @@ Nothing has run on the Pi yet. `systemd/`, `ui/` and ctld's `main.c` don't exist
   - Raising `AZ_MAX_LAG` works up to about 125 ms in practice. Beyond that, GCC-PHAT's
     same-span peak falls under the 0.3 gate at −6 dB SNR: measured 0.43 at 125 ms and
     0.28 at 150 ms (ProposedStructure §4).
-- plan.md F5 estimated about 3 FFTs per analysis. It is now 5 (≈ 150 MFLOP/s), still well
-  under 10% of a core.
+- plan.md F5 estimated about 3 FFTs per analysis. It is now 5 (≈ 150 MFLOP/s). The Source EQ copy
+  adds 19 biquads × 9 flops × 96000/s ≈ 16 MFLOP/s. The total is still well under 10%
+  of a core.
 - C17: Input 2 gain range is 46.8 dB (spec 50-60), so the mic channel is quiet;
   analyzerd's −50 dBFS level gate applies to Source only for this reason.
 - Clean up `/dev/shm/dspunit-*` after any lab-box test run.

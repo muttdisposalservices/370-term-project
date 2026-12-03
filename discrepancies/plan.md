@@ -524,6 +524,6 @@ systemd unit files are Aaron's. Tests are shared (CLAUDE.md "Both").
   F4 is fixed: `TESTABLE_SRCS` leaves out `analysis/main.c`.
   - GCC-PHAT delay estimation: done (`analysis/gccphat.c`).
   - H(f) smoothing: done (`analysis/xfer.c`, 2026-12-02; see ProposedStructure §4).
-  - EQ solver: next. Its inputs are the 19 band gains and coherences. Its duties are the
-    inverse mic curve, level normalisation, the boost cap, the per-band freeze, and
-    removing the applied EQ from H(f).
+  - EQ solver and coefficient publishing: done (`analysis/eqsolve.c`, `eqdesign.c`,
+    `miccurve.c`, 2026-12-02; see ProposedStructure §4). The applied EQ is kept out of
+    H(f) by filtering analyzerd's copy of Source.
