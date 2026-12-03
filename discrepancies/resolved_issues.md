@@ -12,10 +12,11 @@ History only. Nothing here needs action.
   2026-11-28; see the C8 entry below.
 - **C9** was decided and implemented on 2026-10-29. Only Hazel's daemons use the ring, so
   nothing is left in issues.md.
-- **C10** was decided and implemented on 2026-10-29. Aaron's review of it is tracked in
-  issues.md.
+- **C10** was decided and implemented on 2026-10-29. Aaron's ctld-side review closed
+  2026-11-28; see the C10 entry below.
 - **C11** was decided on 2026-10-29. The decision is restated as a plan entry in
-  [plan.md](plan.md), and Aaron's ctld-side review is tracked in issues.md.
+  [plan.md](plan.md); Aaron's ctld-side review closed 2026-11-28, see the C11 entry
+  below.
 - **C12** was decided and implemented on 2026-10-29. It also decided F8, which is restated
   in plan.md. Aaron's ctld-side review is tracked in issues.md.
 - **Hazel's stale-text items** (issues.md §7) were fixed on 2026-10-29. Aaron's stale-text
@@ -353,6 +354,15 @@ re-check is removed.
 
 ProposedStructure.md §3 (IPC, audiod → ctld) and Terminology.md (seqlock) updated to match.
 
+**ctld-side review: CONFIRMED (2026-11-28).** No blocker: the reader contract
+(`-EAGAIN` skip, `-ESTALE` reset+reread, persistent failure/stalled heartbeat = audiod
+down) is fine for ctld's eventual non-RT event loop, and the `status_block` payload's
+fields/units/windowing/counters all check out. `ctld_proto_fmt_meters`
+(`src/ctl/ctldproto.c`) already formats the full block, including `mute_state`/
+`mute_reason`, so `GET_METERS` is soakcheck-ready once the socket loop exists. The
+linear-to-dB conversion itself isn't implemented anywhere yet; that's deferred to
+whichever ctld code ends up owning display formatting, not a blocker here.
+
 ## C11. Decided (2026-10-29). See plan.md
 
 **Original text (issues.md §1):** Startup defaults are undefined. Nothing says how audiod
@@ -383,6 +393,38 @@ response. So a fresh slot can never be used as a default.
   re-arms the gate, and analyzerd's restores the last accepted coefficients.
 
 ProposedStructure.md §3 (IPC) and §5 updated to match. Work items are in plan.md C11.
+
+**Param-block layout: DECIDED and implemented (2026-10-29).** C11's shared tests
+require that a zeroed block is rejected. A zeroed coeff block fails audiod's
+validation because of its all-zero numerators (`src/common/biquad.c`); a zeroed
+**param** block had nothing like that (0 dBFS is a valid, full-scale ceiling, and
+bypass 0 is a valid state), so the layout needed a field that a zeroed slot can't
+satisfy.
+- `struct param_block` (`src/common/param.{h,c}`, tested in `tests/test_param.c`):
+  `magic`, `version`, `bypass` (0/1), an explicit `_reserved` pad (keeps
+  `ceiling_dbfs` 8-byte aligned with no compiler-inserted padding), `ceiling_dbfs`.
+  24 B, size-asserted, no implicit padding -- same style as `struct status_block`.
+- `param_valid()` checks `magic == PARAM_MAGIC && version == PARAM_VERSION` *before*
+  the field-level checks (bypass in {0,1}, `limiter_ceiling_valid`), so a zeroed
+  `tbuf` slot (`magic == 0`) is rejected regardless of what the other fields happen
+  to contain.
+- Only carries `bypass` + `ceiling_dbfs`, not a preset id: presets are ctld's own
+  concept and resolve to these concrete values before publishing, so audiod never
+  needs to know which preset was active.
+- `param_default()` gives audiod's compiled-in default (bypass off, -6 dBFS), same
+  role as `eq_flat()` for the coeff block.
+- Calling `param_valid()` on receipt is audiod's job (plan.md C11); ctld's own
+  publisher just needs to fill every field, including magic/version, on every
+  publish -- starting from `param_default()` and overwriting `bypass`/`ceiling_dbfs`
+  gives that for free.
+
+**ctld-side review: CONFIRMED (2026-11-28).** No conflict on any of the three points:
+ctld's full-state republish on `-ESTALE` is trivial once it has a producer loop,
+since `ctld_state_current()` (`src/ctl/ctldstate.c`) always rebuilds the complete
+param block rather than a delta; audiod staying muted while ctld is down needs no
+ctld-side action; and `ctld_proto_fmt_meters` (`src/ctl/ctldproto.c`) already formats
+`mute_state`/`mute_reason` into the `METERS` reply. `CtldOutline.md` §3 and §9 now
+state all three.
 
 ## C12. Decided and implemented (2026-10-29)
 
@@ -451,8 +493,15 @@ restarts.
 - **Unit ordering (F8):** analyzerd.service and ctld.service get `After=` and
   `Wants=audiod.service`, never `BindsTo=`/`Requires=`. Restated in plan.md.
 
-ProposedStructure.md §3 (IPC) and §5 updated to match. CtldOutline.md §9 is Aaron's and
-still says "corrupt shm → exit"; that is tracked in issues.md.
+ProposedStructure.md §3 (IPC) and §5 updated to match.
+
+**ctld-side review: CONFIRMED (2026-11-28).** No conflict in the attach-only contract
+(never create, retry `shm_seg_attach` with `READY=1`/`WATCHDOG=1`, reattach via
+`shm_seg_replaced` after `SHM_STALL_MS`). `CtldOutline.md` §9 is fixed: it no longer
+lists "corrupt shm" as unrecoverable, and no longer claims ctld checks magic/version on
+restart (that's audiod's job) -- it now describes the actual attach/retry/replace
+contract. Whether ctld gets its own `-EACCES`/`-EPERM` config-error exit code (like
+analyzerd's 21) is left to F10, still open; not decided here.
 
 ## audiod and systemd items (C13-C16, F1, F2, F9-F11, D2). Decided (2026-10-29). See plan.md
 
@@ -503,6 +552,23 @@ Whether the UMC202HD pops when its OUT stream stops still needs a check on the h
 
 The pop check remains in issues.md. If it pops, the fallback is free-running silence fill
 (plan.md C14).
+
+**Hardware check: RESOLVED (2026-11-28).** Tested on `audioPiCS370`, card `hw:2,0`:
+`aplay -D hw:2,0 -f S32_LE -r 96000 -c2 -t raw /dev/zero` (matches this hardware's
+confirmed negotiated format), monitored on the UMC202HD's front headphone jack, with
+`dmesg -w` running throughout.
+- **Clean stop (Ctrl-C):** `aplay` printed `Playing raw data '/dev/zero' : Signed 32
+  bit Little Endian, Rate 96000 Hz, Stereo`, then on Ctrl-C: `Aborted by signal
+  Interrupt...`, exit code 0 (a self-caught, clean shutdown). `dmesg -w` printed
+  nothing. Audible: a constant, low-level background noise is present continuously --
+  before, during and after `aplay` runs -- completely unaffected by the stop. No pop,
+  click or transient at the moment of Ctrl-C.
+- **Abrupt stop (`kill -9`):** confirmed `aplay` running via `pgrep aplay`, then
+  `kill -9 <pid>`. Its terminal went silent with no exit message (expected --
+  SIGKILL can't be caught). `dmesg -w` printed nothing. Audible: same result -- no
+  change at all, same constant background noise straight through the kill.
+- **Conclusion:** the UMC202HD does not pop under either a clean or an abrupt OUT
+  stream stop. Hazel's free-running silence-fill fallback (plan.md C14) is not needed.
 
 ### C15 (issues.md §2)
 **Original text:** Sample-rate negotiation has no failure rule. The rate is "negotiated …
@@ -696,7 +762,8 @@ audiod/analyzerd, F11, F6) updated to match. Fully closed.
   snd-usb-audio's minimum period (`snd_pcm_hw_params_get_period_size_min`).
 
 **Fixes:**
-- Terminology.md:31 now names only the seqlock as unclear, pointing at issues.md C10.
+- Terminology.md:32 now names only the seqlock as unclear; since Aaron's C10 ctld-side
+  review closed 2026-11-28, that pointer now reads resolved_issues.md C10.
 - ProposedStructure.md's data-flow table (audiod RT loop row, now :203) verifies against
   `snd_pcm_hw_params_get_period_size_min` (issues.md H1) instead of `nrpacks`.
 - The C9 comment references in `src/common/ring.h` and `tests/test_ring.c` now point at

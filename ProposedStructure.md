@@ -258,7 +258,7 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
   After an audiod restart, both producers get `-ESTALE`, reattach and republish their
   full current state; audiod stays muted until ctld's republish arrives and passes
   `param_valid()` -- magic/version first, so a zeroed (never-published) slot is
-  rejected regardless of what its other fields contain (§5, C11, issues.md C11).
+  rejected regardless of what its other fields contain (§5, C11, resolved_issues.md C11).
 - **audiod → ctld:** a meter/status block, `struct status_block` in
   `src/common/status.h` (peaks, gain reduction, xrun count, heartbeat counter,
   `mute_state` and `mute_reason`, and separate rejected-block counts for coeff and param
@@ -327,8 +327,9 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
   mute line. The silence write only covers a clean exit. A crash (SIGSEGV, SIGKILL) or a
   hang is covered by `stop_threshold` = buffer size (§1): the playback stream underruns
   and stops within about 1 ms. A hang also trips the watchdog thread's stall exit (§2).
-  **Still open:** whether the UMC202HD pops when its OUT stream stops (issues.md C14). If
-  it does, playback switches to free-running silence fill (plan.md C14).
+  **Resolved (resolved_issues.md C14, 2026-11-28):** confirmed on hardware -- it does
+  not pop under either a clean or abrupt stream stop, so no free-running fallback is
+  needed.
 - **xrun:** detect it via `snd_pcm_status` on either PCM, count it in the status block,
   and log from a non-RT thread. Recovery stops and relocks **both** capture and playback
   through the start sequence in §1 (`snd_pcm_prepare` both, start capture, let it settle,

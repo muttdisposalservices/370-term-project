@@ -1,5 +1,5 @@
 /* The ctld -> audiod param block (ProposedStructure.md §3, resolved_issues.md C8,
- * issues.md C11).
+ * resolved_issues.md C11).
  * struct param_block is the slot layout of the ctld -> audiod triple buffer
  * (src/common/tbuf.h). ctld is the sole producer; audiod validates before
  * ever applying it (plan.md C11).
@@ -7,7 +7,7 @@
  * tbuf_init zeroes every slot, and a zeroed param_block would otherwise pass
  * validation: ceiling_dbfs 0 is a valid (full-scale) ceiling, and bypass 0 is
  * a valid state, so neither field alone can tell "ctld published this" from
- * "never published" (issues.md C11, 2026-10-29). magic/version are what
+ * "never published" (resolved_issues.md C11, 2026-10-29). magic/version are what
  * makes that distinction: a never-published slot has magic 0, which can
  * never equal PARAM_MAGIC, and audiod checks them before anything else.
  *

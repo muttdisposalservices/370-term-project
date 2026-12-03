@@ -1,4 +1,4 @@
-/* Status block layout and meter windows (src/common/status.c, issues.md C10). */
+/* Status block layout and meter windows (src/common/status.c, resolved_issues.md C10). */
 #include "test.h"
 #include "seqlock.h"
 #include "status.h"

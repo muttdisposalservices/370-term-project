@@ -190,8 +190,8 @@ memcheck: $(TEST_BINS)
 		exit $$status; \
 	fi
 
-# --- 1-hour soak sanity (needs real daemons + a status-block reader; stub
-# until audiod/analyzerd exist) ---
+# --- 1-hour soak sanity (needs real daemons; reads status via ctld's
+# GET_METERS socket reply, not shm directly; stub until audiod/analyzerd/ctld exist) ---
 soakcheck: all
 	@if [ -z "$(strip $(ALL_TARGETS))" ]; then \
 		echo "nothing to soak yet"; \

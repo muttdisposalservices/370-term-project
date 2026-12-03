@@ -19,9 +19,11 @@ as a standalone daemon; this section now matches.
 - Serve `ui` requests over a Unix domain socket: presets, limits, bypass, meter queries.
   `ui` talks only to this socket and never maps shm directly (`ProposedStructure.md` §3).
 - Be the sole producer of the `ctld → audiod` triple-buffered param block (bypass, limits,
-  presets, dynamics); publish on change, capped at 50/s.
+  presets, dynamics); publish on change, capped at 50/s (republishing in full, not a
+  delta, after an `-ESTALE` reattach is the exception -- see §9).
 - Consume the `audiod → ctld` status/meter block (peaks, gain reduction, xrun count,
-  heartbeat counter); sample it at 20 Hz and push meters onward to `ui`.
+  heartbeat counter, `mute_state`/`mute_reason`); sample it at 20 Hz and push meters
+  onward to `ui`.
 - Own preset storage as actual persisted data (§6).
 - Be supervisable under systemd: `Type=notify`, watchdog heartbeat, clean exit codes, no
   orphaned fds across restart (`CLAUDE.md` hard constraints).
@@ -74,13 +76,25 @@ pattern one line above it, and `CFLAGS` gained `-Isrc/ctl` so files outside `src
 - Socket/event-loop/`sd_notify` glue stays in `src/ctl/main.c`, filtered out of
   `TESTABLE_SRCS` by name once it exists, untestable directly, exercised only via
   `make soakcheck`.
+- `make soakcheck` reaches status through ctld's socket (`GET_METERS`), not shm
+  directly (resolved_issues.md C10) -- `ctld_proto_fmt_meters` already formats the
+  full status block for that reply, so only the socket/event-loop glue is missing.
 
 ## 9. Failure / supervision behavior
 Per `ProposedStructure.md` §5, as it applies to ctld:
 - Recoverable errors (e.g. a malformed request) are handled in-process and only counted.
-- Unrecoverable errors (corrupt shm, repeated failures) go: log → cleanup → exit with a
+- Unrecoverable errors (repeated internal failures) go: log → cleanup → exit with a
   distinct nonzero code; systemd restarts (`Restart=on-failure`, `StartLimitBurst` guards
   against restart storms).
-- On restart, ctld reattaches to the existing shm segments and checks their magic/version
-  rather than assuming a cold start.
+- ctld only attaches to shm (`shm_seg_attach`), never creates a segment, and never exits
+  over shm state: it sends `READY=1`, then retries attach every 100 ms while sending
+  `WATCHDOG=1` -- `-ENOENT`, `-EPROTO` and `-EAGAIN` all just mean audiod hasn't (re)made
+  the segment yet. After `SHM_STALL_MS` (1 s) without progress it calls
+  `shm_seg_replaced` at most once a second, and attaches by name again if the segment
+  was replaced (resolved_issues.md C12).
 - A process that hangs misses its watchdog ping and is killed and restarted the same way.
+- On `-ESTALE` from `tbuf_publish` (audiod restarted), ctld reattaches and republishes
+  its **full** param state, not just a delta -- that full republish is what re-arms
+  audiod's mute gate (`params_seen`) after the restart (resolved_issues.md C11).
+- While ctld itself is down or hasn't yet published, audiod's output stays muted; this
+  is audiod's own fail-safe and needs no action from ctld.

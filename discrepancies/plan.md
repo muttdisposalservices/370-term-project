@@ -148,8 +148,10 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
 - **Outstanding:**
   - `SELFCHECK_MS`: H3 resolved at ~0 ms settle (issues.md H3), so the proposed 250 ms
     value isn't blocked on it anymore -- fine to finalize.
-  - Aaron's ctld review (issues.md C11): ctld republishes its full param state on every
-    `-ESTALE` reattach, and the output stays muted while ctld is down.
+  - Aaron's ctld review (resolved_issues.md C11): CLOSED 2026-11-28, no conflict. ctld
+    republishes its full param state on every `-ESTALE` reattach, the output staying
+    muted while ctld is down needs no ctld action, and `mute_state`/`mute_reason` are
+    already served via `ctld_proto_fmt_meters`.
 
 ### F8. Unit ordering (decided by C12). Component: systemd. Owner: Aaron
 - **Decided** (resolved_issues.md C12): audiod is the only shm creator, so
@@ -220,12 +222,9 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   - wraparound;
   - no false stall from a delayed watchdog thread;
   - detection within 100 ms plus one check interval.
-- **Outstanding:** whether the UMC202HD pops when its OUT stream stops (issues.md C14:
-  Aaron). If it does, playback switches to free-running:
-  - `stop_threshold` and `silence_size` = the boundary;
-  - ALSA then fills played-out areas with zeros, so a hang plays silence and the stream
-    never stops;
-  - audiod has to detect late writes itself, which reworks C4's "any xrun relocks both".
+- **Resolved (resolved_issues.md C14, 2026-11-28):** confirmed on hardware -- the
+  UMC202HD does not pop under either a clean (Ctrl-C) or abrupt (`kill -9`) OUT stream
+  stop. The free-running-fill fallback below was not needed and was not built.
 
 ### C15. Only 96 kHz at 48 or 96 frames. Component: audiod. Owner: Hazel
 - **Decided:**

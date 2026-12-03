@@ -27,7 +27,10 @@ Legend:
 
 F8 was decided by C12 and is now in plan.md. C15, F2, F5, F6, F7 and D2 were settled
 on 2026-10-29 and have left this file. Aaron's C8 ctld-side review closed 2026-11-28
-and has also left this file. Hazel's sides of C13, C14, C16, F1, F9, F10 (audiod, analyzerd) and F11 were
+and has also left this file. Aaron's C10 ctld-side review closed 2026-11-28 and has
+also left this file. Aaron's C11 ctld-side review closed 2026-11-28 and has also left
+this file. Aaron's C12 ctld-side review closed 2026-11-28 and has also left this file.
+Hazel's sides of C13, C14, C16, F1, F9, F10 (audiod, analyzerd) and F11 were
 decided the same day and are in plan.md. Aaron's hardware-check parts of C16, F1 and F11,
 plus F4, F14, H1, H3 and H4, were resolved on hardware on 2026-10-29/30 and have also left
 this file -- their evidence is in [resolved_issues.md](resolved_issues.md). Only the
@@ -47,75 +50,6 @@ Nothing defines the byte layout, magic/version or creator of any of the four seg
 settled jointly. Each item below is owned by the side that writes or creates the segment;
 the other side reviews.
 
-- **[Aaron]** **C10. Review the seqlock for the status block.** It's decided and
-  implemented (see [resolved_issues.md](resolved_issues.md) C10). From the ctld side:
-  - Review `src/common/seqlock.h` and the shared `tests/test_seqlock.c`.
-  - Confirm ctld can live with the reader contract:
-    - on `-EAGAIN` from `seqlock_read`, skip that 20 Hz tick;
-    - on `-ESTALE` (audiod restarted), reset any deltas and read again;
-    - treat a persistent `-EAGAIN` or a stalled heartbeat as audiod down.
-  - **New 2026-10-29: review the payload,** `struct status_block` in
-    `src/common/status.h` and the shared `tests/test_status.c`. Confirm ctld can live
-    with:
-    - the field meanings, including that a zeroed block (heartbeat 0, `meter_window` 0)
-      means nothing has been written yet;
-    - linear units: peaks in full scale 1, `gain_min` in [0, 1]. ctld does the dB
-      conversion;
-    - meters that cover the last two 50 ms windows, with `meter_window` there to detect
-      a skipped or repeated window;
-    - separate `rejected_coeff` and `rejected_param` counts.
-  - soakcheck reads status through ctld's socket, not shm, so ctld's "query current
-    meters/status" request has to serve it. CtldOutline.md and the Makefile's soakcheck
-    comment ("a status-block reader") should say so.
-- **[Aaron]** **C11. Review the startup mute gate from the ctld side.** It's decided (see
-  [resolved_issues.md](resolved_issues.md) C11 and plan.md C11). audiod stays muted until
-  ctld has published one valid param block since audiod started. Confirm ctld can live
-  with:
-  - republishing its full param state after every `-ESTALE` reattach, not only on change,
-    since that is what unmutes a restarted audiod;
-  - the output staying muted while ctld is down;
-  - serving `mute_state`/`mute_reason` from the status block in its meters/status reply.
-
-  CtldOutline.md should say all three.
-  - **Param-block layout: DECIDED and implemented (2026-10-29).** C11's shared tests
-    require that a zeroed block is rejected. A zeroed coeff block fails audiod's
-    validation because of its all-zero numerators (`src/common/biquad.c`); a zeroed
-    **param** block had nothing like that (0 dBFS is a valid, full-scale ceiling, and
-    bypass 0 is a valid state), so the layout needed a field that a zeroed slot can't
-    satisfy.
-    - `struct param_block` (`src/common/param.{h,c}`, tested in `tests/test_param.c`):
-      `magic`, `version`, `bypass` (0/1), an explicit `_reserved` pad (keeps
-      `ceiling_dbfs` 8-byte aligned with no compiler-inserted padding), `ceiling_dbfs`.
-      24 B, size-asserted, no implicit padding -- same style as `struct status_block`.
-    - `param_valid()` checks `magic == PARAM_MAGIC && version == PARAM_VERSION`
-      *before* the field-level checks (bypass in {0,1}, `limiter_ceiling_valid`), so a
-      zeroed `tbuf` slot (`magic == 0`) is rejected regardless of what the other fields
-      happen to contain.
-    - Only carries `bypass` + `ceiling_dbfs`, not a preset id: presets are ctld's own
-      concept and resolve to these concrete values before publishing, so audiod never
-      needs to know which preset was active.
-    - `param_default()` gives audiod's compiled-in default (bypass off, -6 dBFS), same
-      role as `eq_flat()` for the coeff block.
-    - Calling `param_valid()` on receipt is audiod's job (plan.md C11); ctld's own
-      publisher just needs to fill every field, including magic/version, on every
-      publish -- starting from `param_default()` and overwriting `bypass`/
-      `ceiling_dbfs` gives that for free.
-- **[Aaron]** **C12. Review the segment lifecycle from the ctld side.** It's decided and
-  implemented (see [resolved_issues.md](resolved_issues.md) C12). audiod is the only
-  creator; ctld and analyzerd only attach. Review `src/common/shm.h` and the shared
-  `tests/test_shm.c`, and confirm ctld can live with:
-  - attaching with `shm_seg_attach` (read-only for status, RW for the param block), and
-    never creating a segment;
-  - never exiting over shm state: send `READY=1`, then retry attach every 100 ms while
-    sending `WATCHDOG=1` (`-ENOENT`, `-EPROTO` and `-EAGAIN` mean audiod hasn't made the
-    segment yet);
-  - after `SHM_STALL_MS` (proposed 1 s) of a stalled heartbeat or persistent `-EAGAIN`,
-    calling `shm_seg_replaced` at most once a second, and attaching by name again if it
-    returns 1.
-
-  CtldOutline.md §9 still lists "corrupt shm" as an unrecoverable exit and should say the
-  above instead.
-
 ## 2. audiod
 
 - **[Aaron]** **C13. The udev rule for the UMC202HD.** The systemd half is decided
@@ -129,15 +63,6 @@ the other side reviews.
     yet).** Once audiod runs, unplug the UMC202HD and paste the journal. It should show
     whether a restart after exit 10 is dropped (the bound device is inactive), and that
     the restart doesn't count toward `StartLimitBurst`.
-- **[Aaron]** **[HW CHECK] C14. Does the UMC202HD pop when its OUT stream stops?** The
-  code side is decided (plan.md C14):
-  - `stop_threshold` = buffer size, set explicitly;
-  - `start_threshold` = boundary;
-  - a watchdog-thread stall exit.
-
-  Record the analog output (scope, or a recording on another device) while an
-  `aplay -D hw:<card>` of silence is stopped, once with Ctrl-C and once with `kill -9`.
-  If it pops, Hazel switches playback to free-running silence fill (plan.md C14).
 - **[Aaron]** **[HW CHECK] H2. What is the real output-path latency?** Left over from
   decision C3 (plan.md). Do the DAC→ADC loopback impulse measurement to replace the
   ≈6-8 ms planning range.
@@ -226,9 +151,7 @@ the other side reviews.
 - **Aaron:**
   - the unplug check in C13 (udev rule resolved 2026-10-30), C17, F12 and F13;
   - H2;
-  - the hardware check for C14;
   - creating the service user and the EPERM check (F9), and the ctld codes in F10;
   - D1 and D3;
   - the stale text in CtldOutline.md, ProposedStructure.md:67, rework.md (`nrpacks`
-    wording and its C2/C6 references), the Makefile and os/;
-  - review of C10, C11 and C12 from the ctld side.
+    wording and its C2/C6 references), the Makefile and os/.
