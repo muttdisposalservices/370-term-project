@@ -51,3 +51,33 @@ Pushing to repo.
 - For the stall check, decided to arm on first change instead of first call. That way, unsettled core functions don't trip the stall monitor leading to a mute. Implemented tests pass normally and fail on mutations. Updated plan, moving on to pacing for the time-gated poll.
 - Walked through the pacing. Because arm64 may have ioctl, the pacer loops for a bit before polling to estimate that lock time. This component allows for time reanchoring between monotonic and audio clocks, late detection, catchup, packet-size hardware pointer movement, and management of interrupt request jitter. Implemented with tests. make test, asan, memcheck pass normally and fail after mutation. Updated docs, committing.
 - Moved into parameter-block struct to unblock Aaron. Decided on a window + counter to give ctld transient references and two counters for EQ coeffs and ctld params to accept/reject independently. Tests, asan, memcheck pass. Updated docs, committing.
+
+# 11/29 [Hazel]
+- Pushed Claude to help me set up my SSH to work with the repo again. Can finally push/pull. Could not at all previously.
+
+# 12/1 [Hazel]
+- Pushed Claude against M3 to establish an immediate plan. Decided sensor data disk storage routes to analyzerd log. Wrote plan to HazelTempPlan.md.
+- Asked for audiod main.c structure given constraints listed elsewhere. Most of the actual logic is already written and tested, so I can move to connecting it. Decided to keep the DSP processing chain in audiod main.c for smaller diff and unit test focus. Added shm ring shapes and audiod exit header. Added main.c, which was a big write, but most of the logic existed and was tested elsewhere: config, RT thread (publish, lock, error handling, parameter fetching), main startup (shm setup + coordination, PCM/DSP startup), watchdog loop, main. Currently, make, test, and valgrind pass given current repo state. Segment continuity between fails works. Updated temp plan and moved to write tests.
+- Added tests for shm ring shape expected/actuals, shm restart, and audiod exit. New tests, asan, valgrind pass. Committing.
+- Asked for walkthrough of storage/logging. Decided to direct storage to src/common, quarantine full-max-size record corruptions and truncate smaller tears, and 1Hz logging vs. 11.7 logs/second.
+-- storelog header
+-- storelog implementation: get/puts, scan for fail, open/write to/close storelog, quarantine corruption, recovery
+-- tests
+-- storelog_dump for demo/debug
+- make fails predictably, test/asan/memcheck pass; updating docs and committing.
+- Asked for a walkthrough of GCC-PHAT and analyzerd main.c. Decided on smoothed-spectra hop delay estimation for better real-world noise performance and coherence. Also defined exit behavior when --log-dir and $STATE_DIRECTORY both not set, although this will be set for demo + soakcheck.
+- Added:
+-- analyzerd_exit header which mimics audiod exit header
+-- gccphat header and code to estimate, initialize, free (when safely initialized), reset, and update
+-- analysis summary header and code for logging payload
+-- analysis main.c mimicking audiod main
+-- tests (had to refine and add a test to catch fractional hop sign flips)
+- Updated storelog dump
+- Test, asan, memcheck + dummy audiod pipeline check pass. Committing.
+- Pushed against full repo to find any responsibilities I should handle now. Checkpoint code is done, but added a little live-view --follow helper for storage log printing for the demo. Next steps are hardware verification and D4. Also added a note about our SSH key being publicly committed to the repo. build/test/asan/memcheck pass, committing before condensing docs and images.
+- Pushed against plan documents to start condensing info and shrinking overall repo size. Will also push against images to make sure they're up to date.
+
+# 12/2 [Hazel]
+- Asked for walkthrough of transfer function smoothing and how this would impact high-delay coherence management. Decided H(f) biquad layout to be 100-8kHz and waited on updating logging payload until after EQ solving for smaller diff + project chunk. Wrote transfer function xfer header and implementation + tests. Updated analysis main.c. Updated docs. Make, tests, asan, memcheck pass. Committed.
+- Moved on to the EQ solver. Rerouted audiod EQ processing, provided mic model, and noted a status block struct update for Aaron. Wrote EQ design and solution implementation + tests, added an inverse mic curve file, and updated analysis main. Updated docs and committed.
+- Updated ShortPlan.md to have a more concise set of next steps.

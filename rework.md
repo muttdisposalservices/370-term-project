@@ -10,7 +10,7 @@
 - **C** (SCHED_FIFO RT path) — audiod on core 3. Solid.
 - **E** (multi-process + supervisor) — audiod/analyzerd/ctld/systemd. Solid.
 - **F** (writer-never-blocks SPSC ring, sequence-counted). The no-drop guarantee is on the audio path: audiod never waits on or drops anything. The ring itself isn't lossless — if analyzerd falls behind, it drops frames and counts them. Solid as a mechanism, just not "no-drop."
-- **D** (storage layer with crash-consistency) — weaker than it looks: the "ring buffer" claimed for D is the *same* `/dev/shm` SPSC ring claimed for F, and D's rubric specifically wants "recovery after a mid-write power cut." `/dev/shm` is tmpfs — it's wiped on power loss, so there's no actual crash-consistency story here, just a restart-survival story (which is really just part of E). Treat D as unclaimed until something genuinely persists across a power cycle (even a tiny append-only log of session params/presets would do it).
+- **D** (storage layer with crash-consistency) — weaker than it looks: the "ring buffer" claimed for D is the *same* `/dev/shm` SPSC ring claimed for F, and D's rubric specifically wants "recovery after a mid-write power cut." `/dev/shm` is tmpfs — it's wiped on power loss, so there's no actual crash-consistency story here, just a restart-survival story (which is really just part of E). Treat D as unclaimed until something genuinely persists across a power cycle (even a tiny append-only log of session params/presets would do it). **Update 2026-12-01:** claimed by the on-disk storage log, `src/common/storelog.{h,c}` (plan.md "Mechanism D").
 
 So even throwing out D as currently written, the project is still at B+C+E+F = 4, well past the "at least two" bar.
 

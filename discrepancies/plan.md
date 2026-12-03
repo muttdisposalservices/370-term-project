@@ -341,7 +341,7 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   | 0 | clean stop (SIGTERM) | no |
   | 1 | unexpected/internal error, incl. `-EBUSY` on open (C15) | yes |
   | 10 | device lost mid-run (`-ENODEV`); absence at start is handled by `BindsTo=` (C13) | yes |
-  | 11 | relock failed N times in a row (C4) | yes |
+  | 11 | relock failed N times in a row (C4); N = `AUDIOD_RELOCK_MAX` = 5 (2026-12-01) | yes |
   | 12 | RT thread stalled (watchdog-thread backstop, C14) | yes |
   | 20 | rate, period or format negotiation failed (C15, C16) | **no** |
   | 21 | an shm segment can't be unlinked (`-EACCES`/`-EPERM`, C12) | **no** |
@@ -423,11 +423,13 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     FFT plus the even/odd split. Twiddles are computed directly, not by recurrence. All
     tables and the work buffer are allocated in `fft_init`, so the transforms never
     allocate.
-  - Load: 32768-point transforms, about 3 per analysis at ≈ 11.7 analyses/s, come to
-    roughly 90 MFLOP/s, well under 10% of one A76 core.
-  - The code lives in `src/common/`, not `analysis/`. The first `.c` in `analysis/` makes
-    the Makefile link analyzerd, which fails without a main.c (issues.md F4). The FFT is
-    a primitive, not the graded analysis.
+  - Load: 32768-point transforms come to roughly 150 MFLOP/s, well under 10% of one A76
+    core. There are 5 per analysis at ≈ 11.7 analyses/s: GCC-PHAT does 2 forward and 1
+    inverse, and H(f) (`analysis/xfer.c`, 2026-12-02) does 2 forward on the aligned
+    windows.
+  - The code lives in `src/common/`, not `analysis/`: the FFT is a primitive, not the
+    graded analysis. (It was first put there to dodge issues.md F4. F4 is now fixed and
+    `analysis/main.c` exists, so that reason no longer applies.)
 - **Build:** done (`src/common/fft.h`, `src/common/fft.c`).
 - **Tests (shared):** done (`tests/test_fft.c`). They cover:
   - rejected sizes;
@@ -459,6 +461,44 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
 - **Outstanding:** none. If the soak shows analyses lagging because of other work on
   core 2, try `Nice=-5` (or move that work off core 2) before any RT class.
 
+### Mechanism D. Crash-consistent storage log. Components: analyzerd, src/common. Owner: Hazel (unit line: Aaron)
+Decided 2026-12-01. This claims D, which rework.md:13 had left unclaimed because
+`/dev/shm` is tmpfs.
+- **Decided:**
+  - An append-only record log on the SD card. Each record is `{magic, len, seq, payload,
+    crc32}`, and every append is `fdatasync`'d. One writer, enforced by `flock`. The
+    payload is opaque, so ctld can reuse the log for presets (CtldOutline.md §6).
+  - Recovery on open stops at the first record that fails magic, length, CRC or seq + 1:
+    - a bad tail of at most one maximum-size record is a torn tail from a crash, and is
+      truncated;
+    - anything longer can't come from a crash (at most one record is ever in flight), so
+      it's media corruption. The file is kept intact as `<name>.corrupt-<seq>-<n>`, and a
+      new file continues `seq`. Truncating there would delete valid records.
+  - A failed append truncates back to the last good record, so the writer never leaves a
+    partial record mid-file.
+  - It lives in `src/common/`, not `analysis/`, as a generic primitive. (The original
+    reason was F4's link problem, gone since `analysis/main.c` exists.)
+  - analyzerd writes **one record per second**, aggregating ≈ 12 hops. Per hop would be
+    ≈ 11.7 `fdatasync`/s. With ext4 journal commits that's ~15 GB/day of SD writes, and a
+    slow SD sync would stall the single-threaded analysis.
+  - Storage errors never exit analyzerd (F10 (analyzerd)). They're counted and logged,
+    and the open is retried. The dir is `--log-dir`, else `$STATE_DIRECTORY`.
+  - The records carry CLOCK_REALTIME and CLOCK_MONOTONIC. The Pi 5's RTC has no battery
+    and the firewall blocks NTP, so `seq` is the record order and REALTIME is advisory.
+- **Build:** done for the module (`src/common/storelog.{h,c}`, `tests/test_storelog.c`,
+  `tools/storelog_dump.py`). Done for analyzerd (2026-12-01, lab box): payload v1 is in
+  `analysis/summary.{h,c}` (`tests/test_summary.c`), and the 1 Hz writer is in
+  `analysis/main.c`. The log is `levels.dlog`.
+  - Since 2026-12-02, payload v1's coherence field is the aligned H(f) coherence
+    (`summary_add_coherence`, `analysis/xfer.h`), not GCC-PHAT's same-span value. The
+    old value read ρ² low (0.75 at 50 ms). The layout is unchanged.
+- **Outstanding:**
+  - **Aaron:** `StateDirectory=dspunit` in `analyzerd.service`.
+  - Demo evidence: a scripted tail tear (`truncate -s -7`), then restart. `kill -9`
+    rarely tears anything, because the page cache keeps completed writes. Do one real
+    power pull while logging.
+  - Rotation: unbounded growth is ~7 MB/day at 1 Hz. That's fine through the soak.
+
 ## What can start now
 These parts depend only on decided items. The audiod and analyzerd items are Hazel's; the
 systemd unit files are Aaron's. Tests are shared (CLAUDE.md "Both").
@@ -479,8 +519,10 @@ systemd unit files are Aaron's. Tests are shared (CLAUDE.md "Both").
   - the exit-code header (F10).
 - **systemd/:** `audiod.service` and `rt-tune.service` (C5, C13, F2, F9, F10, F11), and
   `analyzerd.service` (F6, F8, F9, F10).
-- **analyzerd:** GCC-PHAT delay estimation, H(f) smoothing and the EQ solver, as pure
-  functions tested on synthetic WAVs. They go in src/common/ for now, as the FFT did
-  (F5). The first `.c` in analysis/ makes `make` link analyzerd, and that fails without a
-  main.c. Once a main.c exists, the test link fails instead (it gets two `main()`s).
-  Move them to analysis/ once Aaron's F4 fix lands.
+- **analyzerd:** pure functions in `analysis/`, tested on synthetic in-memory signals.
+  F4 is fixed: `TESTABLE_SRCS` leaves out `analysis/main.c`.
+  - GCC-PHAT delay estimation: done (`analysis/gccphat.c`).
+  - H(f) smoothing: done (`analysis/xfer.c`, 2026-12-02; see ProposedStructure §4).
+  - EQ solver and coefficient publishing: done (`analysis/eqsolve.c`, `eqdesign.c`,
+    `miccurve.c`, 2026-12-02; see ProposedStructure §4). The applied EQ is kept out of
+    H(f) by filtering analyzerd's copy of Source.
