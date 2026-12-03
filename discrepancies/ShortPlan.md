@@ -120,18 +120,15 @@ Transcripts deferred to final submission.
   - on any xrun, bad exit or crash: `dmesg` and `/proc/asound/cards`.
 
 ### Urgent, not checkpoint
-- **SSH private key committed** (`raspberrypi_key`, 5c4d9d2). It stays in history.
-  - Generate a new key pair and replace the public key in the Pi's `authorized_keys`.
-  - `git rm` the file and add it to `.gitignore`.
-  - If the repo is public: `git filter-repo`, then force-push by hand.
+- **SSH private key committed** (`raspberrypi_key`, 5c4d9d2). **RESOLVED (2026-12-03)
+  except history.** Never actually trusted on the Pi (only `aaron@UNNAMED-ENGINE` is in
+  `authorized_keys`). `git rm`'d + added key patterns to `.gitignore`. History still has
+  it (repo is public) -- purging needs `filter-repo` + force-push; left as Aaron's call,
+  not urgent since it was never live.
+- **Hazel's access:** department machines, not a personal one -- using password auth for
+  now (matches current Pi state; key-only isn't deployed yet). Revisit before final demo.
 
 ### Next
-- **Makefile: bare `make` builds nothing.** The `-include` of the `.d` files comes before
-  `all:`. Move `all:` up or set `.DEFAULT_GOAL := all`.
-- **Makefile: `make all` fails linking ctld** (no `main.c`). Only build daemons whose
-  `main.c` exists.
-- **F13 `-O2`.** The build has no `-O` flag, so it is `-O0` and xruns may just come from
-  that.
 - **systemd units** (audiod, analyzerd, rt-tune). analyzerd.service needs
   `StateDirectory=dspunit`. Needed for mechanism E and C13.
 - **F9 `dspunit` user**, before running under systemd.
