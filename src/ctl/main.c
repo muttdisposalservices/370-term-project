@@ -57,6 +57,10 @@
 #define CTLD_ATTACH_NS      (100ull * 1000000ull) /* shm attach retry (CtldOutline.md §9) */
 #define CTLD_REPLACED_NS    (1ull * NS_PER_S)     /* shm_seg_replaced check, at most once/s (§9) */
 #define CTLD_PUBLISH_MIN_NS (20ull * 1000000ull)  /* param publish cap: 50/s (§3) */
+#define CTLD_HEARTBEAT_PUBLISH_NS (1ull * NS_PER_S) /* force a republish attempt at
+    least this often, with nothing changed, so an audiod restart's -ESTALE (same shm
+    object, new gen -- shm_seg_replaced sees no difference) gets noticed and the full
+    state republished even if no SET_* ever triggers a publish attempt again */
 #define CTLD_WD_NS          (5ull * NS_PER_S)     /* WATCHDOG=1 (WatchdogSec=10) */
 #define CTLD_LIMIT_NS       (10ull * NS_PER_S)    /* rate-limited log lines */
 
@@ -83,6 +87,7 @@ static struct {
     uint64_t next_param_attach;
     uint64_t next_publish;
     uint64_t next_replaced_param;
+    uint64_t next_heartbeat_publish;
     uint64_t publishes;
 
     uint64_t lim_status, lim_param, lim_misc; /* rate-limited log lines */
@@ -429,6 +434,7 @@ static int run(void) {
 
     now = now_ns();
     next_wd = now;
+    g.next_heartbeat_publish = now;
 
     for (;;) {
         pfds[0].fd = g.sigfd;
@@ -481,6 +487,17 @@ static int run(void) {
             return r;
         if (g.param_attached) {
             check_param_replaced(now);
+            if (now >= g.next_heartbeat_publish) {
+                /* Nothing may ever change again after the first SET_*, so
+                 * without this, an audiod restart that reuses the same shm
+                 * object (just a new gen -- shm_seg_replaced sees no
+                 * difference) would never get noticed: tbuf_publish() is the
+                 * only place -ESTALE surfaces, and it's never called again
+                 * once need_publish stays 0. Forcing one here, well under
+                 * the 50/s cap, guarantees that within a second. */
+                g.need_publish = 1;
+                g.next_heartbeat_publish = now + CTLD_HEARTBEAT_PUBLISH_NS;
+            }
             /* check_param_replaced() can itself detach (a replaced segment)
              * and set need_publish, so g.param_attached must be rechecked
              * here -- it's not the redundant twin of the outer "if" it looks

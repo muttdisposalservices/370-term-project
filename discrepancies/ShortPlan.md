@@ -86,6 +86,45 @@ Transcripts deferred to final submission.
       the start. A dropped or idle-timed-out SSH session kills a bare foreground process
       (no SIGTERM/SIGINT handling for that case) -- cost real time twice tonight.
   - Afterwards: `sudo rm /dev/shm/dspunit-*`, or a later audiod run as `dspunit` exits 21.
+  - **Update (2026-12-03, evening): first systemd-based bring-up, real hardware.**
+    `make`/`make test` rebuilt clean on the Pi (now including `ctld`). Installed
+    `dspunit` (`systemd-sysusers`), the udev rule, all four `systemd/*.service` units,
+    then `sudo systemctl enable --now rt-tune audiod analyzerd ctld`.
+    - **Confirmed working for the first time end-to-end:** the udev rule → device-unit →
+      `BindsTo=`/`WantedBy=dev-umc202hd.device` chain (C13) actually works -- `audiod`
+      sat correctly inactive while the UMC202HD was unplugged, then started on its own
+      once it was plugged in and enumerated as card `U192k`, with no manual
+      `systemctl start`. `rt-tune.service`, `analyzerd.service` and `ctld.service` all
+      came up clean under systemd for the first time (previously only run manually,
+      as root). `ctld` correctly attached to both shm blocks and published the default
+      param state to `audiod` with no manual step.
+    - **Makefile bug found and fixed:** the deploy instructions' `cp .../sysusers.d/*.conf
+      /etc/sysusers.d/` fails with a confusing `Not a directory` error, because
+      `/etc/sysusers.d/` doesn't exist by default on this Raspberry Pi OS Lite image (GNU
+      `cp`'s error text for "copy one file into a nonexistent trailing-slash directory" is
+      genuinely misleading). Fixed: `deploy` now also prints a `mkdir -p` for every
+      destination directory before copying into it.
+    - **New finding for Hazel, audiod:** across two `BindsTo=`-driven stop/restart
+      cycles right after the interface was first plugged in (USB audio devices often
+      enumerate in more than one step, which can flicker `dev-umc202hd.device`), `audiod`
+      exited via the stall path (code 12, "RT thread stalled... 100ms") both times
+      instead of a clean stop (code 0), right as systemd sent `SIGTERM`. Evidence is in
+      the `journalctl -u audiod` output from tonight; worth checking whether the RT
+      thread's drain-on-stop path can hang under a stop issued in quick succession after
+      start.
+    - **Not a bug, corrected my own mid-session misstep:** `/dev/umc202hd` never exists
+      as an actual device node/symlink -- the udev rule's `ENV{SYSTEMD_ALIAS}` only names
+      the systemd *device unit* (`dev-umc202hd.device`), it doesn't create a `/dev/`
+      entry. That would need a separate `SYMLINK+=` rule action, which this rule
+      intentionally doesn't have.
+    - **Reconfirmed in practice, still open:** `ctld.sock`'s mode 0600 (owned by
+      `dspunit`) refused a connection from a different local login, exactly the
+      ui-access question flagged as unresolved when `ctld.service` was written -- `ui/`
+      doesn't exist yet, so still nothing to decide here tonight.
+    - **Still outstanding:** confirm `audiod` stays up for a sustained run under systemd
+      (not just a few minutes) and collect the full demo-checklist evidence
+      (`storelog_dump.py`, `ps` RT-thread check, EQ convergence) with the daemons
+      systemd-managed rather than run by hand.
 - **Demo checklist**
   - Drive the desk and the mic separately. `storelog_dump.py --follow` shows Source and
     System levels responding to each, plus a plausible delay.
