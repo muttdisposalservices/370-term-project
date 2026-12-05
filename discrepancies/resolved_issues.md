@@ -58,7 +58,9 @@ History only. Nothing here needs action.
     queued up a link with no `main()` as soon as `ctldproto.c`/`ctldstate.c` landed.
     Fixed by checking `$(wildcard src/ctl/main.c)` (and the matching audiod/analyzerd
     checks, for consistency) instead.
-- **Pi bring-up, 2026-12-03** (`ShortPlan.md` has the full dated notes; summary here):
+- **F10 (ctld codes)** closed 2026-12-05: `ctld_exit.h` and `ctld.service` match the
+  shared scheme. See the F10 entry below.
+- **Pi bring-up, 2026-12-03** (summary of the dated notes formerly in `ShortPlan.md`):
   - The `-O2`/Makefile fixes above were additionally confirmed on real hardware
     (audioPiCS370, aarch64), not just WSL: `make`/`make audiod analyzerd` build cleanly
     against the real `-lasound`/`-lsystemd`, and all 22 tests pass under
@@ -78,8 +80,32 @@ History only. Nothing here needs action.
     `ShortPlan.md`.
   - Mic phantom check partially confirmed: input 1 isolation measured directly (≈0V),
     phantom's presence on input 2 confirmed functionally (mic responds correctly) rather
-    than by direct XLR pin voltage (no spare XLR cable on hand). Follow-up doc updates
-    (Components.md, ProposedStructure §7.1, C17 re-measurement) still outstanding.
+    than by direct XLR pin voltage (no spare XLR cable on hand). The doc updates
+    (Components.md +48 V/power/Connections lines, TRS desk feed, ProposedStructure §7.1,
+    the phantom USB current under "VERIFY current draw") landed the same day. Only the
+    C17 gain re-measurement is still open.
+  - Card ID on this hardware: `U192k` (`hw:CARD=U192k`). audiod locked S32_LE / 96 kHz /
+    48-frame periods and created all four segments at 0600.
+  - **Evening: first systemd bring-up.** `dspunit` was installed via `systemd-sysusers`,
+    plus the udev rule and all four units. Then
+    `systemctl enable --now rt-tune audiod analyzerd ctld`.
+    - The udev → `dev-umc202hd.device` → `BindsTo=`/`WantedBy=` chain (C13) works: audiod
+      stayed inactive while the UMC202HD was unplugged and started by itself once the
+      card enumerated.
+    - rt-tune, analyzerd and ctld came up clean as `dspunit`. ctld attached to both
+      segments and published the default params with no manual step.
+    - `/dev/umc202hd` is never a device node. `ENV{SYSTEMD_ALIAS}` only names the device
+      unit, which is intended (no `SYMLINK+=`).
+    - `ctld.sock` (0600, `dspunit`) refused a connection from another login. The
+      ui-access decision is still open (ShortPlan).
+    - `/etc/sysusers.d/` doesn't exist on this Pi OS Lite image, so the printed
+      `cp .../sysusers.d/*.conf /etc/sysusers.d/` step fails with `Not a directory`.
+      The `mkdir -p` fix described in the notes isn't in the Makefile at 35a02ae
+      (ShortPlan tracks it).
+    - audiod exited 12 (stall) instead of 0 on two `BindsTo=`-driven stops right after
+      plug-in. Waiting on the journal (ShortPlan tracks it).
+  - Tips: run hand-started daemons in `tmux`, because a dropped SSH session kills a
+    foreground daemon.
 - **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
   the Schematic.svg text-overlap, rework.md's "works without the mic" wording,
   CtldOutline.md §2, ProposedStructure.md:67, rework.md's `nrpacks` wording, and the
@@ -707,7 +733,13 @@ unlink).
 (`-EACCES`/`-EPERM` from `shm_seg_attach`), with `RestartPreventExitStatus=21`
 (plan.md F10 (analyzerd), ProposedStructure.md §5). Every other runtime condition is
 handled in-process. Code 21 narrows C12's "never exit over shm state" above: a
-permission error is config, not state. ctld's codes remain in issues.md.
+permission error is config, not state.
+
+**Decided and implemented (ctld, 2026-12-05):** `src/ctl/ctld_exit.h`: 0 clean stop, 1
+internal, 21 shm permission (`-EACCES`/`-EPERM`), 22 control socket can't be
+created/bound/listened on. `systemd/ctld.service` has the matching
+`RestartPreventExitStatus=21 22`. Docs and code agree, so it closed without a separate
+sign-off.
 
 ### F11 (issues.md §4)
 **Original text (written when systemd/ was Hazel's; ownership moved to Aaron on
