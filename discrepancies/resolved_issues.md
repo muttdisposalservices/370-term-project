@@ -58,7 +58,9 @@ History only. Nothing here needs action.
     queued up a link with no `main()` as soon as `ctldproto.c`/`ctldstate.c` landed.
     Fixed by checking `$(wildcard src/ctl/main.c)` (and the matching audiod/analyzerd
     checks, for consistency) instead.
-- **Pi bring-up, 2026-12-03** (`ShortPlan.md` has the full dated notes; summary here):
+- **F10 (ctld codes)** closed 2026-12-05: `ctld_exit.h` and `ctld.service` match the
+  shared scheme. See the F10 entry below.
+- **Pi bring-up, 2026-12-03** (summary of the dated notes formerly in `ShortPlan.md`):
   - The `-O2`/Makefile fixes above were additionally confirmed on real hardware
     (audioPiCS370, aarch64), not just WSL: `make`/`make audiod analyzerd` build cleanly
     against the real `-lasound`/`-lsystemd`, and all 22 tests pass under
@@ -78,8 +80,32 @@ History only. Nothing here needs action.
     `ShortPlan.md`.
   - Mic phantom check partially confirmed: input 1 isolation measured directly (≈0V),
     phantom's presence on input 2 confirmed functionally (mic responds correctly) rather
-    than by direct XLR pin voltage (no spare XLR cable on hand). Follow-up doc updates
-    (Components.md, ProposedStructure §7.1, C17 re-measurement) still outstanding.
+    than by direct XLR pin voltage (no spare XLR cable on hand). The doc updates
+    (Components.md +48 V/power/Connections lines, TRS desk feed, ProposedStructure §7.1,
+    the phantom USB current under "VERIFY current draw") landed the same day. Only the
+    C17 gain re-measurement is still open.
+  - Card ID on this hardware: `U192k` (`hw:CARD=U192k`). audiod locked S32_LE / 96 kHz /
+    48-frame periods and created all four segments at 0600.
+  - **Evening: first systemd bring-up.** `dspunit` was installed via `systemd-sysusers`,
+    plus the udev rule and all four units. Then
+    `systemctl enable --now rt-tune audiod analyzerd ctld`.
+    - The udev → `dev-umc202hd.device` → `BindsTo=`/`WantedBy=` chain (C13) works: audiod
+      stayed inactive while the UMC202HD was unplugged and started by itself once the
+      card enumerated.
+    - rt-tune, analyzerd and ctld came up clean as `dspunit`. ctld attached to both
+      segments and published the default params with no manual step.
+    - `/dev/umc202hd` is never a device node. `ENV{SYSTEMD_ALIAS}` only names the device
+      unit, which is intended (no `SYMLINK+=`).
+    - `ctld.sock` (0600, `dspunit`) refused a connection from another login. The
+      ui-access decision is still open (ShortPlan).
+    - `/etc/sysusers.d/` doesn't exist on this Pi OS Lite image, so the printed
+      `cp .../sysusers.d/*.conf /etc/sysusers.d/` step fails with `Not a directory`.
+      The `mkdir -p` fix described in the notes isn't in the Makefile at 35a02ae
+      (ShortPlan tracks it).
+    - audiod exited 12 (stall) instead of 0 on two `BindsTo=`-driven stops right after
+      plug-in. Waiting on the journal (ShortPlan tracks it).
+  - Tips: run hand-started daemons in `tmux`, because a dropped SSH session kills a
+    foreground daemon.
 - **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
   the Schematic.svg text-overlap, rework.md's "works without the mic" wording,
   CtldOutline.md §2, ProposedStructure.md:67, rework.md's `nrpacks` wording, and the
@@ -87,6 +113,11 @@ History only. Nothing here needs action.
   2026-12-02 and found **already fixed** in the current files -- by edits made at some
   point after the 2026-10-28 recheck that never got reflected back into issues.md. No new
   edit was needed; issues.md itself was the only thing out of date.
+- **Bypass in the status block** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. The Pi check and the METERS field are Aaron's, tracked in
+  ShortPlan. See the entry below.
+- **EQ gains across restarts** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. See the entry below.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.
@@ -707,7 +738,13 @@ unlink).
 (`-EACCES`/`-EPERM` from `shm_seg_attach`), with `RestartPreventExitStatus=21`
 (plan.md F10 (analyzerd), ProposedStructure.md §5). Every other runtime condition is
 handled in-process. Code 21 narrows C12's "never exit over shm state" above: a
-permission error is config, not state. ctld's codes remain in issues.md.
+permission error is config, not state.
+
+**Decided and implemented (ctld, 2026-12-05):** `src/ctl/ctld_exit.h`: 0 clean stop, 1
+internal, 21 shm permission (`-EACCES`/`-EPERM`), 22 control socket can't be
+created/bound/listened on. `systemd/ctld.service` has the matching
+`RestartPreventExitStatus=21 22`. Docs and code agree, so it closed without a separate
+sign-off.
 
 ### F11 (issues.md §4)
 **Original text (written when systemd/ was Hazel's; ownership moved to Aaron on
@@ -945,3 +982,74 @@ preempt `SCHED_FIFO` regardless of any priority number, per C6).
 
 **Fix:** both corrected to match the real script and `os/VERIFY.md`'s confirmed hardware
 behavior. Fully closed.
+
+## Bypass in the status block. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "Bypass: add a bypass field to `status_block`;
+analyzerd freezes the solver while it's on."
+
+**Problem.** audiod already honoured bypass from ctld's param block, but nothing
+downstream could see it. analyzerd kept running its Source copy through the EQ that audiod
+was no longer applying, so H(f) measured the wrong thing and the solver could move the
+gains.
+
+**Implemented:**
+- `struct status_block` gains `uint32_t bypass` and `uint32_t reserved`, so it goes from
+  80 B to 88 B with no padding. audiod sets `bypass` in `setup_dsp` and `poll_param`.
+  An old 80 B segment is replaced by `shm_seg_create` (wrong size), and an old reader gets
+  -EPROTO from `seqlock_reader_attach`.
+- analyzerd attaches `/dspunit-status` read-only beside the coeff block, and drops it on
+  every audiod-restart path (`audiod_new`, `detach`, and -ESTALE from `seqlock_read`).
+- While `bypass` is set, the Source copy skips `eq_source()` and `solve()` returns early.
+  `solve()` also returns early until the status block has been read once.
+- Each change of `bypass` calls `reset_window()` and `reset_transfer()` and drops the
+  next `AZ_BYPASS_SETTLE_HOPS` (2) hops. The ring trails the status read by up to about
+  one hop. The solver then waits out its 64-update warm-up.
+- A reattach doesn't reset anything unless `bypass` then reads differently.
+  Before the first read, the Source copy runs through `eq_cur`, which is flat after an
+  audiod start; that matches audiod in either bypass state.
+- The STATUS line shows `EQ frozen (bypass)`.
+- Docs: ProposedStructure.md §3 (field list, analyzerd as a reader) and §4 (*Bypass*).
+
+**Evidence (lab box):** `make`, `make test` and `make asan` pass (23 test binaries).
+`test_status` checks the 88 B size, the `bypass`/`reserved` offsets (80, 84) and that a
+zeroed block reads `bypass == 0`.
+
+**Still open (Aaron, ShortPlan):** the Pi check under systemd and the METERS field.
+
+## EQ gains across restarts. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "EQ gains across restarts: persist them in the
+state dir, so a restarted analyzerd doesn't re-converge from flat."
+
+**Implemented:**
+- New `analysis/eqstore.{h,c}`: a 164 B v1 file, `eq_gains`. It holds `"DSEQ"`, a u16
+  version, a u16 band count, 19 little-endian f64 gains, and a CRC-32 (`storelog_crc32`).
+  - `eqstore_save` writes `eq_gains.tmp`, fdatasyncs it, renames it over `eq_gains` and
+    fsyncs the directory. It uses `O_NOFOLLOW` and goto-cleanup, and removes the temp
+    file on failure.
+  - `eqstore_load` rejects a wrong size, magic, version, band count or CRC, and any gain
+    that is non-finite or outside [-12, +3] dB. The output is untouched on any failure.
+- analyzerd (`analysis/main.c`):
+  - At start, `eq_restore()` loads the file and also runs it through `eqd_solve`. A gain
+    set the design refuses would leave `need_publish` stuck and block `solve()` for good.
+  - Any failure logs and starts flat. A good file becomes `eq_db`, and the existing
+    `coeff_attach` republish sends it to audiod.
+  - `solve()` marks the gains dirty after a successful publish. A republish of the same
+    gains doesn't. Dirty gains are saved at most once every 60 s (`AZ_SAVE_NS`), and again
+    on SIGTERM/SIGINT. Save errors are counted, logged with a rate limit, and never fatal.
+- Docs: ProposedStructure.md §4 (*Across restarts*).
+
+**Evidence (lab box):**
+- `make`, `make test`, `make asan` and `make memcheck` pass (24 test binaries).
+- `test_eqstore` covers: the round trip (bit-exact, -0.0 included); a single flipped bit
+  at every byte; each header field under a valid CRC; NaN, ±Inf and ±0.01 dB past each
+  cap; a truncated, overlong or empty file; a missing file or directory; a stale `.tmp`;
+  a failed save that leaves the old file intact (`.tmp` as a directory gives -EISDIR);
+  `O_NOFOLLOW` on both paths; and no leaked fds.
+- `analyzerd --log-dir` by hand: with no file it logs "no saved EQ gains: starting flat";
+  with a valid file written by a script, "EQ gains restored"; with one byte corrupted,
+  "invalid file: starting flat". SIGTERM exits 0.
+
+**Not yet shown:** a restart on the Pi after convergence. The journal should show
+"restored", and audiod should get the same gains at the coeff attach.

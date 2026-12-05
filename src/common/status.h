@@ -1,7 +1,9 @@
 /* The audiod -> ctld status block (ProposedStructure.md §3, resolved_issues.md C10).
  * struct status_block is the payload behind the seqlock in /dspunit-status:
  * audiod fills a private copy every period and seqlock_writes it; ctld
- * samples it at 20 Hz and audiod's watchdog thread reads the heartbeat.
+ * samples it at 20 Hz, audiod's watchdog thread reads the heartbeat, and
+ * analyzerd reads bypass to freeze its EQ solver while audiod bypasses
+ * the EQ.
  *
  * Every field is fixed-width and naturally aligned, so the layout has no
  * padding and is the same in every daemon. seqlock_init zeroes the data,
@@ -39,10 +41,12 @@ struct status_block {
     double gain_min;         /* lowest limiter gain, [0, 1]; 1 = no reduction */
     uint32_t mute_state;     /* enum mute_state; a u32 since enum size varies */
     uint32_t mute_reason;    /* MUTE_WAIT_* bits */
+    uint32_t bypass;         /* 1 while audiod passes Source around the EQ */
+    uint32_t reserved;       /* 0; keeps the block padding-free */
 };
 
-_Static_assert(sizeof(struct status_block) == 80,
-               "status block must have no padding (80 B)");
+_Static_assert(sizeof(struct status_block) == 88,
+               "status block must have no padding (88 B)");
 
 struct status_meter {
     uint32_t window_frames; /* METER_WINDOW_MS at rate */

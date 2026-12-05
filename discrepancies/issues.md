@@ -36,7 +36,8 @@ plus F4, F14, H1, H3 and H4, were resolved on hardware on 2026-10-29/30 and have
 this file -- their evidence is in [resolved_issues.md](resolved_issues.md). F13 was
 resolved 2026-12-02 (`-O2` added to `CFLAGS`, `make test`/`asan`/`memcheck` reconfirmed
 green) and has also left this file. F9's user-creation half was resolved the same day
-(`os/sysusers.d/dspunit.conf`); its `[HW CHECK]` half stays open below. D1, D3 and
+(`os/sysusers.d/dspunit.conf`); its `[HW CHECK]` half stays open below. F10's ctld codes
+closed 2026-12-05 (`ctld_exit.h` and `ctld.service` match the scheme). D1, D3 and
 Aaron's stale-text items (old §6/§7) were rechecked 2026-12-02 against the current files
 and found already fixed by earlier edits that never got reflected here -- removed below,
 no new edit needed. Only the remaining open parts are listed below.
@@ -64,8 +65,8 @@ the other side reviews.
     `SUBSYSTEM=="sound", KERNEL=="card*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0507",
     TAG+="systemd", ENV{SYSTEMD_ALIAS}="/dev/umc202hd"`. `Makefile` `deploy` installs it
     and reloads/triggers udev.
-  - **[HW CHECK] Still outstanding, blocked on `systemd/audiod.service` (doesn't exist
-    yet).** Once audiod runs, unplug the UMC202HD and paste the journal. It should show
+  - **[HW CHECK] Still outstanding.** `audiod.service` exists and the plug-in half of
+    the chain was confirmed on 2026-12-03 (resolved_issues.md). Still to do: unplug the UMC202HD and paste the journal. It should show
     whether a restart after exit 10 is dropped (the bound device is inactive), and that
     the restart doesn't count toward `StartLimitBurst`.
 - **[Aaron]** **[HW CHECK] H2. What is the real output-path latency?** Left over from
@@ -87,17 +88,12 @@ the other side reviews.
   - **[HW CHECK] Still outstanding.** Once audiod runs: if it exits 22 because
     `pthread_setschedparam` fails with `EPERM` despite `LimitRTPRIO=80`, paste the kernel
     config's `CONFIG_RT_GROUP_SCHED` line.
-- **[Aaron]** **F10. Exit codes for ctld. SOFT.** audiod's and analyzerd's tables are
-  decided (plan.md F10, ProposedStructure.md §5). The scheme is 1 internal, 10-19
-  restart, 20-29 config errors listed in `RestartPreventExitStatus`, and a code shared
-  between daemons means the same thing. Still needed, in the same scheme: ctld's codes.
-  - analyzerd exits 21 on `-EACCES`/`-EPERM` from `shm_seg_attach`: a permission error
-    is config, not shm state. ctld probably wants the same, which narrows the "never
-    exiting over shm state" bullet in C12 above.
 - **[Aaron]** **F12. `make deploy` can't ship the daemons yet. SOFT.**
   - There's no aarch64 sysroot for `-lasound`/`-lsystemd` (Makefile:27).
-  - Makefile:247 enables `ctld` and `rt-tune.service`, neither of which exists yet.
   - Until the sysroot exists, build natively on the Pi.
+  - (2026-12-05) The old second bullet ("Makefile:247 enables `ctld` and
+    `rt-tune.service`, neither of which exists yet") is stale: both exist and ran on the
+    Pi on 2026-12-03. Only the sysroot half is still open.
 
 ## 5. Hardware
 
@@ -124,4 +120,4 @@ the other side reviews.
 - **Aaron:**
   - the unplug check in C13 (udev rule resolved 2026-10-30), C17 and F12;
   - H2;
-  - the EPERM check (F9) and the ctld codes in F10.
+  - the EPERM check (F9).

@@ -263,14 +263,16 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
   rejected regardless of what its other fields contain (§5, C11, resolved_issues.md C11).
 - **audiod → ctld:** a meter/status block, `struct status_block` in
   `src/common/status.h` (peaks, gain reduction, xrun count, heartbeat counter,
-  `mute_state` and `mute_reason`, and separate rejected-block counts for coeff and param
-  blocks). audiod writes it every period (2000/s target) and ctld samples it at 20 Hz.
+  `mute_state` and `mute_reason`, separate rejected-block counts for coeff and param
+  blocks, and `bypass`). audiod writes it every period (2000/s target) and ctld samples
+  it at 20 Hz.
   - Meters are linear and windowed, not per period: each publish covers the last two
     50 ms windows (`METER_WINDOW_MS`) and carries a window index. So a 20 Hz reader sees
     every sample, and can tell when it skipped or re-read a window.
   - A single-writer seqlock (`src/common/seqlock.h`) protects it from torn reads. Its
-  other reader is audiod's own watchdog thread. soakcheck reads status through ctld's
-  socket, not shm (resolved_issues.md C10).
+  other readers are audiod's own watchdog thread and analyzerd, which reads only
+  `bypass` (§4). soakcheck reads status through ctld's socket, not shm
+  (resolved_issues.md C10).
 
 ### Data-flow rates (decided 2026-10-26, fs = 96 kHz)
 | Flow | Rate |
@@ -359,6 +361,17 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
     needs neither a reset nor a divide-out on publish. Dividing out would lag H's 2.7 s
     memory. A reset would restart from one window, which reads coherence exactly 1 in
     every band.
+  - *Bypass.* While the status block's `bypass` is set, audiod plays Source around the
+    EQ, so analyzerd's copy runs unfiltered and the solver is frozen; it is also frozen
+    until the status block has been read. Each change resets the window and H(f) and
+    drops the next 2 hops (the ring trails the status read by up to about one hop), so
+    the solver waits out its warm-up again.
+  - *Across restarts.* analyzerd saves the gains to `eq_gains` in its state directory
+    (`analysis/eqstore.h`: CRC-checked, written to a temp file then renamed), at most
+    once a minute after the solver moves them, and on stop. At start it restores them if
+    every gain is finite and inside the caps and the design accepts them; otherwise it
+    starts flat. To reset: stop analyzerd and delete `/var/lib/dspunit/eq_gains`. Gains
+    saved for another mic curve or venue are reused, then corrected at ≤1 dB/s per band.
   - *Solver*, per call: a warm-up of 64 H updates since its last reset; a per-band freeze
     below coherence 0.5 (fewer than 10 trusted bands: no change); the mic curve
     subtracted; the level removed by the coherence-weighted mean; the target clamped to
