@@ -40,10 +40,21 @@ Behringer U-Phoria UMC202HD, USB 2.0, class-compliant. Decided over the earlier 
 - Interface balanced TRS outputs L/R -> TRS->XLR adapter cables -> PA / speakers.
 
 ## Power
-- Pi 5 USB-C PSU, 27W (unchanged)
-- Interface draws power from the Pi's USB bus, now including +48V phantom for the AT2020
-  -- VERIFY current draw against the Pi 5's USB port budget (the phantom draw hasn't been
-  separately measured yet). A powered USB hub is the fallback if it doesn't fit.
+- Pi 5 USB-C PSU, official 27W/5.1V, integrated (non-detachable) cable, plugged into a
+  wall outlet.
+- **CONFIRMED (2026-12-04): the interface's USB bus draw doesn't fit the Pi's power
+  budget under full system load.** With `audiod`, `analyzerd` and `ctld` all running
+  together under systemd for the first time (more sustained CPU load, and so more active
+  cooling, than any earlier single-daemon testing), the Pi repeatedly browned out and
+  rebooted (fan spin-up, LED behavior consistent with undervoltage) whenever the UMC202HD
+  was attached. Isolated step by step: turning +48V phantom off made it less frequent but
+  did not fix it; unplugging the UMC202HD entirely made the Pi fully stable with nothing
+  else attached. Earlier, lighter-load sessions with the UMC202HD attached never showed
+  this -- the budget was only ever marginal, and today's heavier combined load is what
+  finally exceeded it.
+  - **Next step (not yet done):** move the UMC202HD onto a powered USB hub instead of the
+    Pi's own USB bus, exactly the fallback this section already anticipated. Needed
+    before the full closed-loop demo can run reliably.
 
 ## Removed from the custom-board design
 THAT1512SO8-U, THAT1246SO8-U, PCM1808PW, PCM5102APW, DRV134PA x2, Abracon ACHL-24.576MHZ-EK, Traco TMR 0522, MCP1700-3.3 -- all folded into the off-the-shelf interface above.

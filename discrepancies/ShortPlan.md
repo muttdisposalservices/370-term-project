@@ -125,6 +125,37 @@ Transcripts deferred to final submission.
       (not just a few minutes) and collect the full demo-checklist evidence
       (`storelog_dump.py`, `ps` RT-thread check, EQ convergence) with the daemons
       systemd-managed rather than run by hand.
+  - **Update (2026-12-04): real `ctld` bug found and fixed.** With `audiod` genuinely
+    restarting in place (same shm object, new gen -- `shm_seg_replaced` sees no
+    difference) and no `SET_*` ever issued afterward, `ctld` had no mechanism to notice:
+    `tbuf_publish` is the only place `-ESTALE` surfaces, and it's only called when
+    `need_publish` is already true, which nothing sets again once the first publish
+    succeeds. `audiod` sat muted (`mute_reason=4`, `MUTE_WAIT_PARAMS`) indefinitely after
+    a restart. **Fixed:** `ctld` now forces a republish attempt at least once a second
+    regardless of whether anything changed, so a restarted `audiod` gets noticed and
+    fully republished to automatically, with no `SET_*` needed. Verified with a targeted
+    smoke test (same-object restart, zero `SET_*` issued, confirms the new audiod
+    instance receives a fresh param within ~1s) before shipping to the Pi; confirmed
+    building and passing `make test` on the Pi itself too.
+  - **Update (2026-12-04): the `ENXIO` mystery resolved, not a bug.** `audiod` kept
+    failing `hw_params` negotiation with `ENXIO` on restart -- turned out the UMC202HD
+    was simply unplugged each time (Aaron leaves it disconnected between sessions).
+    Checked and ruled out first: a stale tmux session (none existed) and anything else
+    holding `/dev/snd/*` (nothing was). With the interface actually plugged in, `audiod`
+    negotiated cleanly on the first try. No code issue.
+  - **CONFIRMED (2026-12-04): the Pi's power budget doesn't hold under full system load
+    with the UMC202HD attached.** With `audiod`+`analyzerd`+`ctld` all running together
+    under systemd for the first time (heavier sustained load, more active cooling, than
+    any earlier single-daemon session), the Pi repeatedly browned out and rebooted
+    whenever the UMC202HD was attached -- confirmed via the official 27W/5.1V supply (not
+    a weak/third-party one), fan spin-up and LED behavior consistent with undervoltage
+    right before each reboot, independent of whether a display was even attached.
+    Isolated step by step: +48V phantom off made it less frequent, not fixed; unplugging
+    the UMC202HD entirely made the Pi fully stable with nothing else attached. Doc'd in
+    Components.md's Power section. **Next step, not done tonight:** put the UMC202HD on
+    a powered USB hub (the fallback that section already anticipated) before attempting
+    the full closed-loop demo again -- the demo specifically needs all three daemons
+    *and* the interface attached at once, which is exactly the combination that fails.
 - **Demo checklist**
   - Drive the desk and the mic separately. `storelog_dump.py --follow` shows Source and
     System levels responding to each, plus a plausible delay.
