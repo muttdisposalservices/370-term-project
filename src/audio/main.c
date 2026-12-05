@@ -237,6 +237,7 @@ static void poll_param(void) {
     if (g_bypass && !bypass)
         eq_reset(&g_eqs); /* stale state from before the bypass */
     g_bypass = bypass;
+    g_st.bypass = (uint32_t)bypass;
     mute_gate_params_seen(&g_gate);
 }
 
@@ -641,6 +642,7 @@ static int setup_dsp(void) {
     eq_flat(&g_eq_cur);
     eq_reset(&g_eqs);
     g_bypass = def.bypass != 0;
+    g_st.bypass = (uint32_t)g_bypass;
     if (limiter_init(&g_lim, def.ceiling_dbfs, AUDIOD_RATE) != 0 ||
         mute_gate_init(&g_gate, AUDIOD_RATE) != 0 ||
         status_meter_init(&g_meter, AUDIOD_RATE) != 0) {

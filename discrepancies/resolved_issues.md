@@ -113,6 +113,11 @@ History only. Nothing here needs action.
   2026-12-02 and found **already fixed** in the current files -- by edits made at some
   point after the 2026-10-28 recheck that never got reflected back into issues.md. No new
   edit was needed; issues.md itself was the only thing out of date.
+- **Bypass in the status block** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. The Pi check and the METERS field are Aaron's, tracked in
+  ShortPlan. See the entry below.
+- **EQ gains across restarts** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. See the entry below.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.
@@ -977,3 +982,74 @@ preempt `SCHED_FIFO` regardless of any priority number, per C6).
 
 **Fix:** both corrected to match the real script and `os/VERIFY.md`'s confirmed hardware
 behavior. Fully closed.
+
+## Bypass in the status block. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "Bypass: add a bypass field to `status_block`;
+analyzerd freezes the solver while it's on."
+
+**Problem.** audiod already honoured bypass from ctld's param block, but nothing
+downstream could see it. analyzerd kept running its Source copy through the EQ that audiod
+was no longer applying, so H(f) measured the wrong thing and the solver could move the
+gains.
+
+**Implemented:**
+- `struct status_block` gains `uint32_t bypass` and `uint32_t reserved`, so it goes from
+  80 B to 88 B with no padding. audiod sets `bypass` in `setup_dsp` and `poll_param`.
+  An old 80 B segment is replaced by `shm_seg_create` (wrong size), and an old reader gets
+  -EPROTO from `seqlock_reader_attach`.
+- analyzerd attaches `/dspunit-status` read-only beside the coeff block, and drops it on
+  every audiod-restart path (`audiod_new`, `detach`, and -ESTALE from `seqlock_read`).
+- While `bypass` is set, the Source copy skips `eq_source()` and `solve()` returns early.
+  `solve()` also returns early until the status block has been read once.
+- Each change of `bypass` calls `reset_window()` and `reset_transfer()` and drops the
+  next `AZ_BYPASS_SETTLE_HOPS` (2) hops. The ring trails the status read by up to about
+  one hop. The solver then waits out its 64-update warm-up.
+- A reattach doesn't reset anything unless `bypass` then reads differently.
+  Before the first read, the Source copy runs through `eq_cur`, which is flat after an
+  audiod start; that matches audiod in either bypass state.
+- The STATUS line shows `EQ frozen (bypass)`.
+- Docs: ProposedStructure.md §3 (field list, analyzerd as a reader) and §4 (*Bypass*).
+
+**Evidence (lab box):** `make`, `make test` and `make asan` pass (23 test binaries).
+`test_status` checks the 88 B size, the `bypass`/`reserved` offsets (80, 84) and that a
+zeroed block reads `bypass == 0`.
+
+**Still open (Aaron, ShortPlan):** the Pi check under systemd and the METERS field.
+
+## EQ gains across restarts. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "EQ gains across restarts: persist them in the
+state dir, so a restarted analyzerd doesn't re-converge from flat."
+
+**Implemented:**
+- New `analysis/eqstore.{h,c}`: a 164 B v1 file, `eq_gains`. It holds `"DSEQ"`, a u16
+  version, a u16 band count, 19 little-endian f64 gains, and a CRC-32 (`storelog_crc32`).
+  - `eqstore_save` writes `eq_gains.tmp`, fdatasyncs it, renames it over `eq_gains` and
+    fsyncs the directory. It uses `O_NOFOLLOW` and goto-cleanup, and removes the temp
+    file on failure.
+  - `eqstore_load` rejects a wrong size, magic, version, band count or CRC, and any gain
+    that is non-finite or outside [-12, +3] dB. The output is untouched on any failure.
+- analyzerd (`analysis/main.c`):
+  - At start, `eq_restore()` loads the file and also runs it through `eqd_solve`. A gain
+    set the design refuses would leave `need_publish` stuck and block `solve()` for good.
+  - Any failure logs and starts flat. A good file becomes `eq_db`, and the existing
+    `coeff_attach` republish sends it to audiod.
+  - `solve()` marks the gains dirty after a successful publish. A republish of the same
+    gains doesn't. Dirty gains are saved at most once every 60 s (`AZ_SAVE_NS`), and again
+    on SIGTERM/SIGINT. Save errors are counted, logged with a rate limit, and never fatal.
+- Docs: ProposedStructure.md §4 (*Across restarts*).
+
+**Evidence (lab box):**
+- `make`, `make test`, `make asan` and `make memcheck` pass (24 test binaries).
+- `test_eqstore` covers: the round trip (bit-exact, -0.0 included); a single flipped bit
+  at every byte; each header field under a valid CRC; NaN, ±Inf and ±0.01 dB past each
+  cap; a truncated, overlong or empty file; a missing file or directory; a stale `.tmp`;
+  a failed save that leaves the old file intact (`.tmp` as a directory gives -EISDIR);
+  `O_NOFOLLOW` on both paths; and no leaked fds.
+- `analyzerd --log-dir` by hand: with no file it logs "no saved EQ gains: starting flat";
+  with a valid file written by a script, "EQ gains restored"; with one byte corrupted,
+  "invalid file: starting flat". SIGTERM exits 0.
+
+**Not yet shown:** a restart on the Pi after convergence. The journal should show
+"restored", and audiod should get the same gains at the coeff attach.

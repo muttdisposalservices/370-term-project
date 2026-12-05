@@ -39,7 +39,9 @@ Transcripts deferred to final submission. Finished items and their evidence live
 - **Demo evidence under systemd.** Do a sustained audiod run, then send:
   - `storelog_dump.py --follow`;
   - the `ps -eLo pid,tid,psr,rtprio,cls,comm` line, which also closes F9's EPERM check;
-  - STATUS lines showing EQ convergence with ctld publishing.
+  - STATUS lines showing EQ convergence with ctld publishing;
+  - after convergence, `systemctl restart analyzerd`: the journal should show
+    "EQ gains restored".
 - **audiod exit 12 evidence.** Send `journalctl -u audiod -o short-monotonic` for both
   `BindsTo=` stop cycles, plus `dmesg` from the same window.
 - **`coh: nan` evidence.** Send the raw log file, or the dump output plus the record's
@@ -52,8 +54,11 @@ Transcripts deferred to final submission. Finished items and their evidence live
   Make them match.
 - **ctld.sock access.** It's 0600 and owned by `dspunit`. Decide ui's user, or a group
   with 0660. This blocks ui.
-- **Bypass in METERS.** Add it to `ctld_proto_fmt_meters` once Hazel's `status_block`
-  field lands.
+- **Bypass in METERS.** Unblocked: add `st->bypass` to `ctld_proto_fmt_meters` (the
+  status block is now 88 B). Then on the Pi: `SET_BYPASS 1` should make analyzerd's
+  STATUS show `EQ frozen (bypass)` and stop the publish count; `SET_BYPASS 0` should
+  resume the solver after its ~5.5 s warm-up. Restart all three daemons together after
+  the deploy: an old reader rejects the 88 B block.
 - **C17.** Re-measure input 2's gain with the AT2020.
 - **issues.md items:**
   - C13 unplug check (exit 10, then the restart is dropped);
@@ -79,14 +84,13 @@ Transcripts deferred to final submission. Finished items and their evidence live
   `summary.c`.
 
 ### Next (no hardware)
-- **Bypass:** add a bypass field to `status_block`; analyzerd freezes the solver while it's
-  on.
 - **Mic curve:** fill `analysis/miccurve.c` (currently zeros) from the AT2020's published
   response.
-- **EQ gains across restarts:** persist them in the state dir, so a restarted analyzerd
-  doesn't re-converge from flat.
 - **`ui/`:** treat an unchanged METERS `heartbeat` as "audiod down", since the segments
   outlive audiod. Blocked on the ctld.sock decision.
+- **soakcheck:** `tools/soakcheck.py` is missing. `make soakcheck` runs it with
+  `--duration 3600 --bin-dir`, and it reads status through ctld's `GET_METERS`
+  (ProposedStructure.md §3).
 - **Docs:** re-export `images/dsp-architecture.png` from the SVG (issues.md §7).
 - **Optional:** move the scratch ring writer into `tools/`.
 

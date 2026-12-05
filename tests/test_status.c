@@ -31,7 +31,7 @@ static unsigned feed(struct status_meter *m, unsigned n, struct status_block *st
 }
 
 static void test_layout(void) {
-    TEST_EQ(sizeof(struct status_block), 80u);
+    TEST_EQ(sizeof(struct status_block), 88u);
     TEST_EQ(offsetof(struct status_block, heartbeat), 0u);
     TEST_EQ(offsetof(struct status_block, xruns), 8u);
     TEST_EQ(offsetof(struct status_block, rejected_coeff), 16u);
@@ -43,6 +43,8 @@ static void test_layout(void) {
     TEST_EQ(offsetof(struct status_block, gain_min), 64u);
     TEST_EQ(offsetof(struct status_block, mute_state), 72u);
     TEST_EQ(offsetof(struct status_block, mute_reason), 76u);
+    TEST_EQ(offsetof(struct status_block, bypass), 80u);
+    TEST_EQ(offsetof(struct status_block, reserved), 84u);
     TEST_CHECK(seqlock_bytes(sizeof(struct status_block)) != 0);
     TEST_CHECK(seqlock_bytes(sizeof(struct status_block)) <= sizeof g_buf);
 
@@ -52,6 +54,7 @@ static void test_layout(void) {
     TEST_EQ(st.mute_state, (uint32_t)MUTE_MUTED);
     TEST_EQ(st.heartbeat, 0u);
     TEST_EQ(st.meter_window, 0u);
+    TEST_EQ(st.bypass, 0u);
 }
 
 static void test_init(void) {
