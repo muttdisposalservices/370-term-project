@@ -1053,3 +1053,34 @@ state dir, so a restarted analyzerd doesn't re-converge from flat."
 
 **Not yet shown:** a restart on the Pi after convergence. The journal should show
 "restored", and audiod should get the same gains at the coeff attach.
+
+## audiod exit 12 (stop-drain stall). Resolved 2026-12-05
+
+**Closes:** ShortPlan's "audiod exit 12 evidence" blocker and Hazel's stall-cause
+question.
+
+**Evidence (audioPiCS370):**
+- `ps -eLo pid,tid,psr,rtprio,cls,comm`: RT thread confirmed `psr 3`, `rtprio 80`, `FF`.
+  Also closes F9's EPERM check.
+- `journalctl -u audiod -o short-monotonic`:
+  ```
+  [287.388125] systemd: Stopping audiod.service...
+  [287.388777] audiod: Terminated: stopping
+  [287.479653] audiod: RT thread stalled: heartbeat 175477 unchanged for 101 ms
+  [287.481114] systemd: Main process exited, code=exited, status=12/n/a
+  [287.481588] systemd: Consumed 1min 27.919s CPU time
+  ```
+  "stopping" logs first; the heartbeat freezes 91 ms later, mid-stop. CPU time
+  (87.9s over an 88.6s lifetime) shows ~100% of one core the whole run.
+- Startup (this run and the `BindsTo=` restart 3.6s later) logs clean and fast,
+  no stall either time.
+
+**Conclusion:** the stall only occurs during the stop drain, never at startup.
+Confirms Hazel's first hypothesis -- `run_period`'s capture-ready spin has no
+deadline -- not the slow-first-lock theory.
+
+**Separately ruled out:** ShortPlan's "Supply load exceeded" power hypotheses.
+`vcgencmd get_throttled` = `0x0`, `max_current` = 5000, no undervolt/over-current
+dmesg lines, `pmic_read_adc` nominal unplugged and plugged. One `xhci-hcd` buffer
+overrun burst on ep4 at UMC202HD enumeration, never repeated -- unrelated to
+power, no fix needed.

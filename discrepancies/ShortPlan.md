@@ -19,31 +19,11 @@ Transcripts deferred to final submission. Finished items and their evidence live
 ## Aaron
 
 ### Blocks the checkpoint
-- **"Supply load exceeded" evidence.** This blocks all mid- and long-term runs. By the
-  numbers it shouldn't happen: worst case is about 10 W for the board plus 2.5 W for the
-  UMC202HD, out of 27 W. More likely causes: the supply didn't negotiate 5 A (USB is then
-  capped at 600 mA total), undervoltage from the cable, or a USB port over-current. Send
-  the output of:
-  ```sh
-  vcgencmd get_throttled
-  cat /proc/device-tree/chosen/power/max_current   # want 5000
-  dmesg | grep -iE 'undervolt|over-current|power supply|5A'
-  vcgencmd pmic_read_adc    # twice: daemons stopped, then running
-  ```
-  Stop the daemons with `sudo systemctl stop audiod analyzerd ctld`.
-  - **If it's a real over-current:** dmesg shows `over-current condition`, then
-    `USB disconnect`, and audiod stops through `BindsTo=`. `get_throttled` can still read
-    `0x0`. Run `dmesg -wT` while you plug the mic in, then turn +48 V on. If the line comes
-    only at those moments, it's inrush. Use an inline USB meter for the interface's current:
-    `pmic_read_adc` doesn't measure the USB ports.
 - **Demo evidence under systemd.** Do a sustained audiod run, then send:
   - `storelog_dump.py --follow`;
-  - the `ps -eLo pid,tid,psr,rtprio,cls,comm` line, which also closes F9's EPERM check;
   - STATUS lines showing EQ convergence with ctld publishing;
   - after convergence, `systemctl restart analyzerd`: the journal should show
     "EQ gains restored".
-- **audiod exit 12 evidence.** Send `journalctl -u audiod -o short-monotonic` for both
-  `BindsTo=` stop cycles, plus `dmesg` from the same window.
 - **`coh: nan` evidence.** Send the raw log file, or the dump output plus the record's
   seq.
 
@@ -73,13 +53,6 @@ Transcripts deferred to final submission. Finished items and their evidence live
 ## Hazel
 
 ### Checkpoint
-- **audiod exit 12** (needs the journal). Two candidate causes:
-  - `run_period`'s capture-ready spin has no deadline, so it could hang in the stop
-    drain;
-  - a slow first lock.
-
-  The heartbeat value in the stall line, and whether "stopping" is logged first, say
-  which.
 - **`coh: nan` with a valid delay** (needs the record): check `analysis/xfer.c` and
   `summary.c`.
 
