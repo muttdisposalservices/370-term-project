@@ -56,6 +56,8 @@
 #include "eqstore.h"
 #include "gccphat.h"
 #include "miccurve.h"
+#include "peerwatch.h"
+#include "procstat.h"
 #include "ring.h"
 #include "seqlock.h"
 #include "shm.h"
@@ -159,6 +161,15 @@ static struct {
     uint64_t next_open;
     uint64_t store_fail;     /* records not written, since start */
 
+    /* audiod liveness and the heartbeat line's counters, since start */
+    struct peerwatch pw;     /* survives detach/reattach: an outage spans them */
+    uint64_t last_hb;        /* audiod's heartbeat at the last good status read */
+    uint64_t start_ns;
+    uint64_t hops;           /* hops read from the ring */
+    uint64_t frames_dropped; /* frames lost to falling behind the ring */
+    uint64_t audiod_downs;   /* outages seen (peerwatch DOWN) */
+    uint64_t audiod_restarts; /* new audiods seen on the ring */
+
     /* rate limits */
     uint64_t lim_ring, lim_est, lim_align, lim_store, lim_misc, lim_eq, lim_status, lim_save;
 } g;
@@ -198,6 +209,27 @@ static void notify(const char *state) {
 
     if (r < 0)
         logmsg(SD_ERR, "sd_notify: %s", strerror(-r));
+}
+
+/* Logs an audiod liveness change (peerwatch.h): the soak's daemon-side
+ * detection and recovery of an audiod outage. how is NULL for a frozen
+ * heartbeat, age_ns its age. */
+static void peer_log(enum peer_event ev, uint64_t age_ns, const char *how) {
+    if (ev == PEER_DOWN) {
+        g.audiod_downs++;
+        if (how)
+            logmsg(SD_WARNING, "audiod down: %s; analysis paused, EQ held", how);
+        else
+            logmsg(SD_WARNING, "audiod down: status heartbeat unchanged for %llu ms; "
+                   "analysis paused, EQ held", (unsigned long long)(age_ns / 1000000u));
+    } else if (ev == PEER_BACK) {
+        logmsg(SD_INFO, "audiod back after %llu ms", (unsigned long long)(age_ns / 1000000u));
+    }
+}
+
+/* A new audiod gen was seen, however it showed. */
+static void peer_restarted(uint64_t now) {
+    peer_log(peerwatch_restarted(&g.pw, now), 0, "restarted in place (new gen)");
 }
 
 /* ===================================================================== */
@@ -372,6 +404,7 @@ static int publish(const double db[EQ_BANDS], uint64_t now) {
     r = tbuf_publish(&g.prod);
     if (r == -ESTALE) {
         logmsg(SD_INFO, "coeff block re-initialised (audiod restarted): reattaching");
+        peer_restarted(now);
         audiod_new();
         g.next_c_attach = now;
         return r;
@@ -621,17 +654,30 @@ static void bypass_changed(void) {
 
 static void poll_status(uint64_t now) {
     struct status_block st;
+    enum peer_event ev;
+    uint64_t age;
     int r = seqlock_read(&g.srd, &st);
 
     if (r == -ESTALE) {
         /* audiod restarted in place: read again under the new gen. */
+        peer_restarted(now);
         status_detach();
         g.next_s_attach = now;
         return;
     }
-    if (r != 0)
-        return; /* -EAGAIN: a write overlapped every try; keep the last value */
+    if (r != 0) {
+        /* -EAGAIN: a write overlapped every try; keep the last value. A
+         * writer killed mid-write leaves it so for good: no progress. */
+        if (g.have_status) {
+            ev = peerwatch_update(&g.pw, g.last_hb, now, &age); /* age set here first */
+            peer_log(ev, age, NULL);
+        }
+        return;
+    }
     g.have_status = 1;
+    g.last_hb = st.heartbeat;
+    ev = peerwatch_update(&g.pw, st.heartbeat, now, &age);
+    peer_log(ev, age, NULL);
     if ((st.bypass != 0) != g.bypass) {
         g.bypass = st.bypass != 0;
         bypass_changed();
@@ -738,6 +784,7 @@ static int drain(uint64_t now) {
         switch (r) {
         case 0:
             g.last_data = now;
+            g.hops++;
             on_hop(now);
             break;
 
@@ -748,6 +795,8 @@ static int drain(uint64_t now) {
                 r = shm_seg_replaced(&g.seg);
                 if (r == 1) {
                     logmsg(SD_INFO, "ring %s replaced: reattaching", SHM_RING_NAME);
+                    g.audiod_restarts++;
+                    peer_restarted(now);
                     detach();
                     g.next_attach = now;
                 } else if (r < 0 && limit(&g.lim_misc, now)) {
@@ -761,6 +810,7 @@ static int drain(uint64_t now) {
             uint64_t lost = g.rd.dropped - g.dropped_seen;
 
             g.dropped_seen = g.rd.dropped;
+            g.frames_dropped += lost;
             summary_add_drop(&g.sum, lost);
             reset_window();
             if (limit(&g.lim_ring, now))
@@ -771,6 +821,8 @@ static int drain(uint64_t now) {
         }
 
         case -ESTALE:
+            g.audiod_restarts++;
+            peer_restarted(now);
             reset_window();
             gcc_reset(&g.gcc); /* the output latency may have changed */
             g.have_last = 0;
@@ -860,11 +912,31 @@ static void status_line(void) {
     notify(buf);
 }
 
+/* The soak's heartbeat line (procstat.h). */
+static void heartbeat_log(uint64_t now) {
+    char res[64];
+    int rss_err, fds_err;
+
+    procstat_fmt(res, sizeof res, &rss_err, &fds_err);
+    if (rss_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/statm: %s", strerror(-rss_err));
+    if (fds_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/fd: %s", strerror(-fds_err));
+    logmsg(SD_INFO, "heartbeat uptime=%llus %s hops=%llu frames_dropped=%llu "
+           "audiod_downs=%llu audiod_restarts=%llu published=%llu store_fail=%llu "
+           "save_fail=%llu", (unsigned long long)((now - g.start_ns) / NS_PER_S), res,
+           (unsigned long long)g.hops, (unsigned long long)g.frames_dropped,
+           (unsigned long long)g.audiod_downs, (unsigned long long)g.audiod_restarts,
+           (unsigned long long)g.publishes, (unsigned long long)g.store_fail,
+           (unsigned long long)g.save_fail);
+}
+
 static int run(void) {
     struct timespec tick = { .tv_sec = 0, .tv_nsec = AZ_TICK_NS };
     sigset_t sigs;
     uint64_t now = now_ns();
     uint64_t next_record = now + AZ_RECORD_NS, next_wd = now;
+    uint64_t next_hb = g.start_ns + HEARTBEAT_FIRST_NS;
     int r;
 
     sigemptyset(&sigs);
@@ -911,6 +983,10 @@ static int run(void) {
             notify("WATCHDOG=1");
             status_line();
             next_wd = now + AZ_WD_NS;
+        }
+        if (now >= next_hb) {
+            heartbeat_log(now);
+            next_hb = now + HEARTBEAT_EVERY_NS;
         }
     }
 }
@@ -969,6 +1045,8 @@ int main(int argc, char **argv) {
         logmsg(SD_ERR, "CLOCK_MONOTONIC: %s", strerror(errno));
         return ANALYZERD_EXIT_INTERNAL;
     }
+    g.start_ns = (uint64_t)ts.tv_sec * NS_PER_S + (uint64_t)ts.tv_nsec;
+    peerwatch_init(&g.pw);
 
     /* Taken only by sigtimedwait in run(). */
     sigemptyset(&sigs);

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dspunit</title>
+<style>
+  :root { --bg:#16181c; --fg:#e6e6e6; --dim:#8a8f98; --bar:#3b82f6; --red:#dc2626;
+          --amber:#d97706; --green:#16a34a; --track:#2a2e35; }
+  body { margin:0; font:15px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:640px; margin:0 auto; padding:16px; }
+  h1 { font-size:18px; margin:0 0 12px; }
+  #banner { padding:10px 12px; border-radius:6px; font-weight:600; margin-bottom:16px; }
+  #banner.red { background:var(--red); } #banner.amber { background:var(--amber); }
+  #banner.green { background:var(--green); }
+  .meter { display:grid; grid-template-columns:7em 1fr 5.5em; gap:8px; align-items:center;
+           margin:6px 0; }
+  .track { height:14px; background:var(--track); border-radius:3px; overflow:hidden; }
+  .fill { height:100%; width:0; background:var(--bar); }
+  .fill.gr { background:var(--amber); }
+  .val { text-align:right; font-variant-numeric:tabular-nums; color:var(--dim); }
+  .stale .fill { opacity:.3; }
+  fieldset { border:1px solid var(--track); border-radius:6px; margin:16px 0 0; padding:12px; }
+  label { display:flex; gap:8px; align-items:center; margin:6px 0; }
+  input, select, button { font:inherit; }
+  #info, #reply { color:var(--dim); font-size:13px; margin-top:8px; min-height:1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>dspunit</h1>
+  <div id="banner" class="amber">connecting to ui…</div>
+
+  <div id="meters" class="stale">
+    <div class="meter"><span>Source</span><div class="track"><div class="fill" id="m-source"></div></div><span class="val" id="v-source">–</span></div>
+    <div class="meter"><span>System (mic)</span><div class="track"><div class="fill" id="m-system"></div></div><span class="val" id="v-system">–</span></div>
+    <div class="meter"><span>Output</span><div class="track"><div class="fill" id="m-out"></div></div><span class="val" id="v-out">–</span></div>
+    <div class="meter"><span>Limiter GR</span><div class="track"><div class="fill gr" id="m-gr"></div></div><span class="val" id="v-gr">–</span></div>
+  </div>
+  <div id="info"></div>
+
+  <fieldset>
+    <legend>Controls</legend>
+    <label><input type="checkbox" id="bypass"> Bypass EQ</label>
+    <label>Preset <select id="preset"></select></label>
+    <label>Ceiling <input type="number" id="ceiling" step="0.5" max="0" style="width:6em"> dBFS
+      <button id="set-ceiling">Set</button></label>
+    <div id="reply"></div>
+  </fieldset>
+</main>
+<script>
+"use strict";
+const FLOOR = -60;                 // bar scale: -60..0 dBFS
+const $ = (id) => document.getElementById(id);
+let sock = null;
+let editing = false;               // don't overwrite the ceiling while it's being typed
+
+function pct(dbv) { return Math.max(0, Math.min(100, (dbv - FLOOR) / -FLOOR * 100)); }
+function setBar(name, dbv) {
+  $("m-" + name).style.width = pct(dbv) + "%";
+  $("v-" + name).textContent = dbv <= -120 ? "-inf" : dbv.toFixed(1);
+}
+function banner(cls, text) { const b = $("banner"); b.className = cls; b.textContent = text; }
+
+function render(s) {
+  const m = s.meters;
+  if (s.ctld !== "up") banner("red", "ctld unreachable");
+  else if (s.audiod === "down") banner("red", "audiod down: status heartbeat frozen");
+  else if (s.audiod === "no_status") banner("amber", "waiting for audiod");
+  else if (s.audiod === "checking") banner("amber", "checking audiod…");
+  else if (m && m.mute !== "live")
+    banner("amber", "output " + m.mute.replace("_", " ") +
+           (m.mute_reasons.length ? " (waiting for " + m.mute_reasons.join(", ") + ")" : ""));
+  else banner("green", "live");
+
+  $("meters").className = (s.audiod === "up" && m) ? "" : "stale";
+  if (m) {
+    setBar("source", m.source_db); setBar("system", m.system_db); setBar("out", m.out_db);
+    $("m-gr").style.width = Math.min(100, m.gr_db / 20 * 100) + "%";
+    $("v-gr").textContent = m.gr_db.toFixed(1) + " dB";
+    $("info").textContent = "xruns " + m.xruns + " · window " + m.window +
+      (m.bypass === null ? "" : " · audiod bypass " + m.bypass);
+  }
+  const p = s.preset;
+  if (p) {
+    $("bypass").checked = p.bypass === 1;
+    if (!editing) $("ceiling").value = p.ceiling_dbfs;
+  }
+  const sel = $("preset");
+  const names = s.presets || [];
+  if (sel.options.length !== names.length ||
+      names.some((n, i) => sel.options[i].value !== n)) {
+    sel.replaceChildren(...names.map((n) => new Option(n, n)));
+  }
+  if (p) sel.value = p.name;
+}
+
+function send(obj) {
+  if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(obj));
+  else $("reply").textContent = "not connected";
+}
+
+function connect() {
+  sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  sock.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "state") render(msg);
+    else if (msg.type === "reply")
+      $("reply").textContent = (msg.cmd || "") + ": " + (msg.ok ? "OK" : msg.error);
+  };
+  sock.onclose = () => {
+    banner("red", "ui unreachable, reconnecting…");
+    $("meters").className = "stale";
+    setTimeout(connect, 1000);
+  };
+}
+
+$("bypass").onchange = (e) => send({cmd: "set_bypass", value: e.target.checked ? 1 : 0});
+$("preset").onchange = (e) => send({cmd: "set_preset", name: e.target.value});
+$("ceiling").onfocus = () => { editing = true; };
+$("ceiling").onblur = () => { editing = false; };
+$("set-ceiling").onclick = () => {
+  const v = parseFloat($("ceiling").value);
+  if (Number.isFinite(v)) send({cmd: "set_ceiling", dbfs: v});
+  else $("reply").textContent = "ceiling must be a number";
+};
+connect();
+</script>
+</body>
+</html>

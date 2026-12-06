@@ -58,7 +58,7 @@
   <rect x="45" y="178" width="370" height="136" rx="4" class="slot"/>
   <text x="57" y="197" class="b">RT thread · self-pins SCHED_FIFO 80 (C) · core 3 (isolated)</text>
   <text x="57" y="216">time-gated poll of the mmap hw ptr (B) · per 48-frame period:</text>
-  <text x="57" y="233">read L/R → 19 biquads (EQ) → comp/gate → limiter</text>
+  <text x="57" y="233">read L/R → 19 biquads (EQ) → limiter</text>
   <text x="57" y="250">→ DAC (same mono signal on L and R)</text>
   <text x="57" y="267">→ push raw L/R to ring · update status block</text>
   <text x="57" y="284">mute gate MUTED → FADING_IN → LIVE (zeros while muted)</text>
@@ -83,7 +83,7 @@
   <text x="572" y="277" class="agr">19 × ⅓-oct biquads, float64 · 760 B</text>
   <rect x="562" y="298" width="296" height="50" rx="4" class="slot"/>
   <text x="572" y="317"><tspan class="b">param triple buffer</tspan> · ctld → audiod</text>
-  <text x="572" y="335">bypass · limits · presets · dynamics</text>
+  <text x="572" y="335">bypass · limits · presets</text>
   <rect x="562" y="356" width="296" height="64" rx="4" class="slot"/>
   <text x="572" y="375"><tspan class="b">meter/status block</tspan> · audiod → ctld</text>
   <text x="572" y="392">peaks · gain reduction · xruns · heartbeat</text>
@@ -315,7 +315,7 @@
     <text x="640" y="1137" class="td">≤ 1–2 publishes/s · 760 B each (≤ 1.5 KB/s), gated</text>
     <text x="1260" y="1137" class="td">§3 + <tspan class="agr">agreed (biquad count, precision)</tspan></text>
 
-    <text x="40" y="1158" class="td">ctld → param triple buffer (bypass, limits, presets, dynamics)</text>
+    <text x="40" y="1158" class="td">ctld → param triple buffer (bypass, limits, presets)</text>
     <text x="640" y="1158" class="td">event-driven, capped at 50/s</text>
     <text x="1260" y="1158" class="td agr">agreed</text>
 

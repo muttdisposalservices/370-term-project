@@ -45,6 +45,7 @@
 #include "ctldproto.h"
 #include "ctldstate.h"
 #include "param.h"
+#include "procstat.h"
 #include "seqlock.h"
 #include "shm.h"
 #include "sock.h"
@@ -89,6 +90,10 @@ static struct {
     uint64_t next_replaced_param;
     uint64_t next_heartbeat_publish;
     uint64_t publishes;
+
+    /* the heartbeat line (procstat.h) */
+    uint64_t start_ns;
+    uint64_t requests; /* socket requests handled, since start */
 
     uint64_t lim_status, lim_param, lim_misc; /* rate-limited log lines */
 } g;
@@ -361,6 +366,7 @@ static int handle_request(const char *line, char *resp, size_t resp_sz) {
     const char *names[CTLD_PRESET_MAX];
     size_t n;
 
+    g.requests++;
     if (ctld_proto_parse(line, &req) != 0)
         return ctld_proto_fmt_err(resp, resp_sz, CTLD_ERR_BAD_REQUEST, "bad request");
 
@@ -423,11 +429,27 @@ static void status_line(void) {
         notify(buf);
 }
 
+/* The soak's heartbeat line (procstat.h). fds includes the clients'
+ * sockets, so a leak there shows as a climb. */
+static void heartbeat_log(uint64_t now) {
+    char res[64];
+    int rss_err, fds_err;
+
+    procstat_fmt(res, sizeof res, &rss_err, &fds_err);
+    if (rss_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/statm: %s", strerror(-rss_err));
+    if (fds_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/fd: %s", strerror(-fds_err));
+    logmsg(SD_INFO, "heartbeat uptime=%llus %s requests=%llu published=%llu",
+           (unsigned long long)((now - g.start_ns) / NS_PER_S), res,
+           (unsigned long long)g.requests, (unsigned long long)g.publishes);
+}
+
 static int run(void) {
     struct pollfd pfds[1 + SOCK_POLL_FDS]; /* [0] signalfd, [1..] sock_server's own */
     struct signalfd_siginfo si;
     char line[SOCK_LINE_MAX], resp[SOCK_LINE_MAX];
-    uint64_t now, next_wd;
+    uint64_t now, next_wd, next_hb = g.start_ns + HEARTBEAT_FIRST_NS;
     ssize_t rs;
     int n, r, pr;
     size_t i;
@@ -511,6 +533,10 @@ static int run(void) {
             status_line();
             next_wd = now + CTLD_WD_NS;
         }
+        if (now >= next_hb) {
+            heartbeat_log(now);
+            next_hb = now + HEARTBEAT_EVERY_NS;
+        }
     }
 }
 
@@ -581,6 +607,7 @@ int main(int argc, char **argv) {
         logmsg(SD_ERR, "CLOCK_MONOTONIC: %s", strerror(errno));
         return CTLD_EXIT_INTERNAL;
     }
+    g.start_ns = (uint64_t)ts.tv_sec * NS_PER_S + (uint64_t)ts.tv_nsec;
 
     /* Kept blocked for the life of the process; only ever consumed via the
      * signalfd below, so there is no handler and no default-disposition

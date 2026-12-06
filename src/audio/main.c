@@ -39,6 +39,7 @@
 #include "pace.h"
 #include "param.h"
 #include "pcmfmt.h"
+#include "procstat.h"
 #include "ring.h"
 #include "seqlock.h"
 #include "shm.h"
@@ -66,6 +67,8 @@ static atomic_int g_stop;                   /* main -> RT: drain and stop */
 static atomic_int g_locked_once;            /* RT -> main: send READY=1 */
 static atomic_int g_rt_exit = RT_RUNNING;   /* RT -> main: exit code */
 static atomic_int g_rt_err;                 /* RT -> main: errno behind it */
+
+static uint64_t g_start_ns; /* set by main before any thread; read-only after */
 
 /* ---- set up by main before the RT thread starts, then RT-owned ---- */
 static snd_pcm_t *g_cap, *g_pb;
@@ -707,6 +710,24 @@ static const char *exit_reason(int code) {
     }
 }
 
+/* The soak's heartbeat line (procstat.h), from the last good status read:
+ * periods is the RT heartbeat, so it moving between lines is RT liveness. */
+static void heartbeat_log(const struct status_block *st, uint64_t now) {
+    char res[64];
+    int rss_err, fds_err;
+
+    procstat_fmt(res, sizeof res, &rss_err, &fds_err);
+    if (rss_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/statm: %s", strerror(-rss_err));
+    if (fds_err)
+        logmsg(SD_ERR, "heartbeat: /proc/self/fd: %s", strerror(-fds_err));
+    logmsg(SD_INFO, "heartbeat uptime=%llus %s periods=%llu xruns=%llu rej_param=%llu "
+           "rej_coeff=%llu mute=%u", (unsigned long long)((now - g_start_ns) / NS_PER_S),
+           res, (unsigned long long)st->heartbeat, (unsigned long long)st->xruns,
+           (unsigned long long)st->rejected_param, (unsigned long long)st->rejected_coeff,
+           st->mute_state);
+}
+
 /* Runs until the RT thread returns; returns its exit code. Exits 12 itself
  * on a stall (C14). */
 static int watchdog(pthread_t rt, const struct segs *s) {
@@ -716,6 +737,7 @@ static int watchdog(pthread_t rt, const struct segs *s) {
     struct timespec tick = { .tv_sec = 0, .tv_nsec = WD_TICK_NS };
     sigset_t sigs;
     uint64_t hb = 0, next_wd = 0, age;
+    uint64_t next_hb = g_start_ns + HEARTBEAT_FIRST_NS;
     int ready = 0, r, code;
 
     sigemptyset(&sigs);
@@ -788,6 +810,10 @@ static int watchdog(pthread_t rt, const struct segs *s) {
                 logmsg(SD_ERR, "sd_notify WATCHDOG: %s", strerror(-r));
             next_wd = now + WD_NOTIFY_NS;
         }
+        if (now >= next_hb) {
+            heartbeat_log(&last, now);
+            next_hb = now + HEARTBEAT_EVERY_NS;
+        }
     }
 }
 
@@ -825,6 +851,7 @@ int main(int argc, char **argv) {
         logmsg(SD_ERR, "CLOCK_MONOTONIC: %s", strerror(errno));
         return AUDIOD_EXIT_INTERNAL;
     }
+    g_start_ns = (uint64_t)ts.tv_sec * NS_PER_S + (uint64_t)ts.tv_nsec;
 
     /* Before any thread exists, so the RT thread inherits the mask and
      * only the watchdog loop ever takes these signals. */
