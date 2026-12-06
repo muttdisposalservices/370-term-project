@@ -222,6 +222,35 @@ static int wait_playback(snd_pcm_uframes_t n) {
     }
 }
 
+/* SUGGESTED FIX (Aaron, 2026-12-05) -- audiod is Hazel's file; this is a
+ * proposal for her review, not a unilateral change. Not yet verified on
+ * hardware against a reproduced stall -- see discrepancies/resolved_issues.md
+ * ("audiod exit 12 (stop-drain stall)") for the evidence this responds to.
+ *
+ * Why: the capture-ready wait inlined in run_period() (just below) had no
+ * deadline, unlike wait_playback() right above it. If snd_pcm_avail_update()
+ * ever kept returning a non-negative value under n (observed stall: RT
+ * thread parked in snd_pcm_ioctl, heartbeat frozen, exit 12 ~100ms later),
+ * the RT thread spun forever instead of treating it as a recoverable xrun.
+ * This mirrors wait_playback()'s existing one-period deadline so a timeout
+ * becomes an ordinary -EPIPE into classify()/relock(), not a hang. */
+static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
+    uint64_t deadline = now_ns() + g_pace.period_ns;
+
+    for (;;) {
+        snd_pcm_sframes_t a = snd_pcm_avail_update(g_cap);
+        if (a < 0)
+            return (int)a;
+        if ((snd_pcm_uframes_t)a >= n) {
+            *out = a;
+            return 0;
+        }
+        if (now_ns() >= deadline)
+            return -EPIPE;
+    }
+}
+/* END SUGGESTED FIX */
+
 /* Applies a fresh ctld param block if it validates (C11). */
 static void poll_param(void) {
     struct param_block p;
@@ -256,19 +285,31 @@ static void poll_coeff(void) {
 /* One period. Returns 0 or a negative ALSA error. */
 static int run_period(void) {
     const snd_pcm_uframes_t n = g_period;
-    snd_pcm_sframes_t a, rw;
+    snd_pcm_sframes_t a = 0, rw; /* = 0: wait_capture() always sets it before
+                                  * returning 0, but the compiler can't see
+                                  * that across the call (SUGGESTED FIX). */
     int r;
 
     /* F1: spin on the clock, then poll the hw pointer near the boundary. */
     while (now_ns() < pace_poll_from(&g_pace))
         ;
-    for (;;) {
-        a = snd_pcm_avail_update(g_cap);
-        if (a < 0)
-            return (int)a;
-        if ((snd_pcm_uframes_t)a >= n)
-            break;
-    }
+    /* SUGGESTED FIX (Aaron, 2026-12-05): original unbounded spin commented
+     * out below, not deleted -- for Hazel's review. See wait_capture()'s
+     * comment above for why. To revert: delete the wait_capture() call
+     * below and uncomment this block instead.
+     *
+     * for (;;) {
+     *     a = snd_pcm_avail_update(g_cap);
+     *     if (a < 0)
+     *         return (int)a;
+     *     if ((snd_pcm_uframes_t)a >= n)
+     *         break;
+     * }
+     */
+    r = wait_capture(n, &a);
+    if (r < 0)
+        return r;
+    /* END SUGGESTED FIX */
     pace_reanchor(&g_pace, now_ns(), (uint64_t)a);
 
     rw = snd_pcm_mmap_readi(g_cap, g_raw_in, n);
