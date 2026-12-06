@@ -99,6 +99,8 @@ Transcripts deferred to final submission. Finished items and their evidence live
     - setupGuide.md step 6.
   - CtldOutline.md §7 says ctld's socket I/O "is not yet written". It is (`sock.c`,
     `main.c`).
+  - CtldOutline.md §3/§4 list "dynamics" params. Comp/gate is cut; the param block is
+    bypass + ceiling.
 - **C17.** Re-measure input 2's gain with the AT2020.
 - **issues.md items:**
   - C13 unplug check (exit 10, then the restart is dropped);
@@ -113,26 +115,22 @@ Transcripts deferred to final submission. Finished items and their evidence live
 ## Hazel
 
 ### Checkpoint
-- **`coh: nan` with a valid delay** (needs the record): check `analysis/xfer.c` and
-  `summary.c`.
+- **`coh: nan` with a valid delay** (needs the record). Likely by design (summary.h):
+  delay is logged for every GCC-PHAT estimate; coherence only when `transfer()`
+  (analysis/main.c) gets an aligned H(f). Each hop skipped it if:
+  - peak < `AZ_PEAK_MIN` (not in the record);
+  - delay > history, ≈ 170 ms (`delay_ms`);
+  - H(f) was reset (`resets`).
 
 ### Next (no hardware)
 - **Mic curve:** fill `analysis/miccurve.c` (currently zeros) from the AT2020's published
   response.
-- **`ui/`:** done on the lab box (resolved_issues.md "ui"). Left: the Pi run, after the
-  ctld.sock decision: `sudo -u dspunit python3 -u ui/server.py`, browsed over
-  `ssh -L 8080:localhost:8080`. Toggling bypass there should give analyzerd's
-  `EQ frozen (bypass)`.
-- **soakcheck:** `tools/soakcheck.py` soaks the installed units and checks the journal.
-  `--check-log` does the checks offline.
-  - All three daemons log heartbeat lines (`procstat.c`).
-  - analyzerd logs `audiod down:` and `audiod back after` (`peerwatch.c`). Both new modules
-    have tests.
-  - Exercised on the lab box with a fake audiod: a `kill -9` with a slow restart, and one
-    with a fast restart.
-  - Still to do: the run on the Pi, once Aaron's `make soakcheck` target is in.
 - **Docs:** re-export `images/dsp-architecture.png` from the SVG (issues.md §7).
-- **Optional:** move the scratch ring writer into `tools/`.
+
+### Blocked on Aaron
+- **ui on the Pi** (ctld.sock decision): `sudo -u dspunit python3 -u ui/server.py`, over
+  `ssh -L 8080:localhost:8080`. Bypass there should give `EQ frozen (bypass)`.
+- **soakcheck on the Pi** (`make soakcheck` target).
 
 ## Notes
 - **Card:** `hw:CARD=U192k`.

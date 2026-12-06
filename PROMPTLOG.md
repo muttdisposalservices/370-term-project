@@ -92,3 +92,4 @@ Pushing to repo.
 - Checked with Aaron regarding RBP shutdowns. No math suggests an overcurrent or reason to exceed the 27W supply, so asked him for direct dump logs via text.
 - Implemented soakcheck plan from last night. make/test/asan pass, so moving into per-daemon logging and audiod death logging. Also noted Makefile changes for Aaron. Added procstat.c/h and peerwatch.c/h for logging between daemons; if one goes down, another can catch and log it. Updated daemon logging + added tests.
 - Drafted basic ui implementation and decided on stdlib websocket transport. Added status monitor (liveness.py), ctld client, websocket (ws.py), LAN webserver (server.py), HTML file, and tests for the first three. Noted a ctld bypass inconsistency for Aaron. Battery passed, so updating all docs and committing.
+- Scratched compressor and gate plans for deadline, since EQ/lim is all people really need in practice (for something this low-caliber).
