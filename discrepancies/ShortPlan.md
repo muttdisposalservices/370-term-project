@@ -29,6 +29,33 @@ Transcripts deferred to final submission. Finished items and their evidence live
     "EQ gains restored".
 - **`coh: nan` evidence.** Send the raw log file, or the dump output plus the record's
   seq.
+- **RT kernel + full CPU isolation: real instability, unresolved.** With `isolcpus=3
+  nohz_full=3 rcu_nocbs=3` (the intended full set) and the UMC202HD attached -- which
+  auto-starts the already-enabled daemons via `BindsTo=dev-umc202hd.device` -- the Pi
+  fails three different ways across separate trials: instant power-off ~30s after
+  plug-in; instant power-off few min after umc attached; a gradual system-wide
+  slowdown into a full hang. Timing is non-deterministic.
+  - Ruled out: phantom power (identical crash on/off); `cmdline.txt`/`config.txt`
+    corruption (both confirmed byte-for-byte clean on the live Pi); a wrong/mismatched
+    kernel image (`uname -r`/`-v` confirm `6.18.65+rpt-rpi-v8-rt`/`PREEMPT_RT` is really
+    what's running); the default `xhci-hcd` IRQ landing on the isolated core
+    (`/proc/interrupts` shows it on CPU0, even untuned).
+  - Confirmed stable: stock kernel (`...-rpi-2712`) + UMC202HD, any attach timing
+    (cold-boot or hot-plug), 100+ min soak, clean dmesg. `isolcpus=3` alone, and
+    `isolcpus=3 nohz_full=3` without `rcu_nocbs=3`, each ran a short watched window with
+    no crash -- but that pairing is itself a known-bad Linux config (`nohz_full` needs
+    `rcu_nocbs` on the same core) and separately caused the gradual hang above once the
+    daemons kept that core busy long enough.
+  - Not yet tried: `os/rt-tune.sh` (moves every IRQ off cores 2-3, disables `irqbalance`,
+    and forces the `performance` governor on *all* cores -- that last part raises
+    sustained power draw everywhere, which could make a power-budget problem worse, not
+    better).
+  - Leading hypothesis, unconfirmed: a marginal power/thermal budget tripped by audiod's
+    real `SCHED_FIFO` 80 thread pegged on a truly isolated, tickless core (only reachable
+    with all three params correct together) plus the UMC202HD's own draw. No direct
+    voltage/current reading has been caught at the actual moment of failure despite
+    several live-capture attempts (`dmesg -wT`, a `vcgencmd pmic_read_adc` loop) --
+    nothing unusual showed on screen before any of the three failures.
 
 ### Open
 - **F11.** plan.md F11 asks for audiod to switch from `Wants=` to
