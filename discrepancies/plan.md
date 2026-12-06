@@ -128,30 +128,25 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     - limiter and ceiling rule: `src/common/limiter.h`, `limiter.c`;
     - the mute state machine, self-check, fade-in and `mute_reason` bits:
       `src/common/mutegate.h`, `mutegate.c`.
-  - Still to do in audiod:
-    - wiring the default state and those calls into the RT loop;
-    - a rejected-block counter;
-    - `mute_state`/`mute_reason` in the status block.
-    - The layout for both is defined (2026-10-29): `struct status_block` in
-      `src/common/status.h` has `rejected_coeff`, `rejected_param`, `mute_state` and
-      `mute_reason`. Filling them in is the RT-loop work above.
-  - The param block's own validation waits on its layout (Aaron, ctld). The ceiling
-    predicate `limiter_ceiling_valid` is ready for it.
-  - In analyzerd: on `-ESTALE` from `tbuf_publish`, reattach and republish the last
-    accepted coefficient set.
+  - audiod: done (rechecked 2026-12-06 against `src/audio/main.c`).
+    - The default state and the gate calls are in the RT loop (`mute_gate_check`, then
+      `eq_reset` on a non-finite sample).
+    - `rejected_coeff`/`rejected_param` are counted in the status block.
+    - `mute_state`/`mute_reason` are published there.
+  - Param block validation: done. `param_valid()` (`src/common/param.c`) checks the
+    magic and version, then `limiter_ceiling_valid`.
+  - analyzerd: done. On `-ESTALE` from `tbuf_publish` it reattaches (`audiod_new()`),
+    and the `coeff_attach` republish sends the last accepted gains (resolved_issues.md
+    "EQ gains across restarts").
   - Tests (shared): done for the pure parts (`tests/test_biquad.c`,
     `tests/test_limiter.c`, `tests/test_mutegate.c`). They cover:
     - flat biquad is unity;
     - zeroed or unstable blocks are rejected;
     - the gate stays muted until all three conditions hold;
     - an xrun re-mutes.
-- **Outstanding:**
-  - `SELFCHECK_MS`: H3 resolved at ~0 ms settle (issues.md H3), so the proposed 250 ms
-    value isn't blocked on it anymore -- fine to finalize.
-  - Aaron's ctld review (resolved_issues.md C11): CLOSED 2026-11-28, no conflict. ctld
-    republishes its full param state on every `-ESTALE` reattach, the output staying
-    muted while ctld is down needs no ctld action, and `mute_state`/`mute_reason` are
-    already served via `ctld_proto_fmt_meters`.
+- **Outstanding:** none.
+  - `SELFCHECK_MS` is final at 250 ms (`src/common/mutegate.h`; H3 settled at ~0 ms).
+  - Aaron's ctld review (resolved_issues.md C11) closed on 2026-11-28 with no conflict.
 
 ### F8. Unit ordering (decided by C12). Component: systemd. Owner: Aaron
 - **Decided** (resolved_issues.md C12): audiod is the only shm creator, so
@@ -405,7 +400,8 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     - It costs no safety: the C11 gate and the limiter protect the drivers either way.
 - **Build:** both unit files.
 - **Outstanding:**
-  - **Hazel:** switch audiod to `Requires=rt-tune.service` now that rt-tune.sh fails only
+  - **Aaron** (the unit file is his; was listed as Hazel's): switch audiod to
+    `Requires=rt-tune.service` now that rt-tune.sh fails only
     on real tuning failures (IRQ affinity, governor) -- Aaron's fix landed and is
     confirmed on hardware (issues.md F11, os/VERIFY.md). From then on, audiod never runs
     untuned. **This was the blocker; it's cleared.**
@@ -502,6 +498,8 @@ Decided 2026-12-01. This claims D, which rework.md:13 had left unclaimed because
 ## What can start now
 These parts depend only on decided items. The audiod and analyzerd items are Hazel's; the
 systemd unit files are Aaron's. Tests are shared (CLAUDE.md "Both").
+- **ui:** done (2026-12-06; resolved_issues.md "ui"). Its unit file, firewall port and
+  deploy step are Aaron's (ShortPlan).
 - **audiod:**
   - ALSA open and hw_params negotiation (C2);
   - the capture→playback start sequence and coupled xrun relock (C4);

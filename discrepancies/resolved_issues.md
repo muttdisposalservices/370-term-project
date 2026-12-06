@@ -101,9 +101,10 @@ History only. Nothing here needs action.
     - `/etc/sysusers.d/` doesn't exist on this Pi OS Lite image, so the printed
       `cp .../sysusers.d/*.conf /etc/sysusers.d/` step fails with `Not a directory`.
       The `mkdir -p` fix described in the notes isn't in the Makefile at 35a02ae
-      (ShortPlan tracks it).
+      (ShortPlan tracks it). *Later: landed in 5dcd069; see the bullet below.*
     - audiod exited 12 (stall) instead of 0 on two `BindsTo=`-driven stops right after
-      plug-in. Waiting on the journal (ShortPlan tracks it).
+      plug-in. Waiting on the journal (ShortPlan tracks it). *Later: resolved 2026-12-05;
+      see "audiod exit 12".*
   - Tips: run hand-started daemons in `tmux`, because a dropped SSH session kills a
     foreground daemon.
 - **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
@@ -118,6 +119,23 @@ History only. Nothing here needs action.
   ShortPlan. See the entry below.
 - **EQ gains across restarts** (ShortPlan, Hazel) was implemented on 2026-12-05 and
   passes on the lab box. See the entry below.
+- **audiod exit 12** (the stop-drain stall) was resolved on 2026-12-05. See the entry
+  below.
+- **The deploy `mkdir -p /etc/sysusers.d` fix** (ShortPlan, Aaron) landed in 5dcd069
+  (2026-12-05), after the 35a02ae check that flagged it. HEAD's `deploy` recipe prints
+  `sudo mkdir -p /etc/sysusers.d ...` before the `cp`. Closed 2026-12-06; no action
+  left.
+- **plan.md C11 recheck (2026-12-06):** every "still to do" and "outstanding" bullet was
+  already done in the code, and plan.md now says so:
+  - audiod's gate wiring, rejected-block counters and `mute_state`/`mute_reason`
+    (`src/audio/main.c`);
+  - `param_valid()`;
+  - analyzerd's reattach-and-republish on `-ESTALE` (see "EQ gains across restarts");
+  - `SELFCHECK_MS` (final at 250 ms, `src/common/mutegate.h`);
+  - Aaron's C11 ctld review (closed 2026-11-28, above).
+- **ui** (ShortPlan, Hazel) was implemented on 2026-12-06 and passes on the lab box. The
+  Pi run waits on the ctld.sock decision; the unit, port and deploy step are Aaron's
+  (ShortPlan). See the entry below.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.
@@ -1084,3 +1102,56 @@ deadline -- not the slow-first-lock theory.
 dmesg lines, `pmic_read_adc` nominal unplugged and plugged. One `xhci-hcd` buffer
 overrun burst on ep4 at UMC202HD enumeration, never repeated -- unrelated to
 power, no fix needed.
+
+## ui. Implemented (2026-12-06)
+
+**Original text (ShortPlan.md, Hazel):** "`ui/`: treat an unchanged METERS `heartbeat` as
+'audiod down', since the segments outlive audiod. Blocked on the ctld.sock decision."
+
+**Problem.** ui/ was empty. After an audiod kill -9 or an unplug, ctld keeps serving
+`GET_METERS` from the frozen status block, so a reply that parses fine says nothing about
+audiod.
+
+**Implemented** (Python 3.9-compatible, stdlib only):
+- `ui/liveness.py`: pure, with no I/O. A heartbeat frozen for `DOWN_S` = 0.5 s gives one
+  DOWN; the next change gives BACK; a value that goes backwards gives RESTARTED.
+  - Why 0.5 s: audiod exits itself after `STALL_MS` = 100 ms, and ui polls every 50 ms,
+    so this is 5×`STALL_MS` and 10 polls.
+  - `ERR 4` and a lost ctld connection reset the baseline, so neither gives a false BACK
+    or RESTARTED.
+- `ui/ctld_client.py`: the parsers, plus one asyncio connection serialised by a lock.
+  METERS with 9 or 10 fields is accepted (the 10th is Aaron's pending `bypass`).
+- `ui/ws.py`: a minimal RFC 6455 server side. Client frames must be masked; it rejects
+  fragmentation and frames over 1 KiB.
+- `ui/server.py`:
+  - listens on port 8080; serves `GET /` and `/ws` (up to 8 clients); an Origin that
+    doesn't match Host gets 403;
+  - polls `GET_METERS` at 20 Hz, and `GET_PRESET`/`LIST_PRESETS` at 1 Hz;
+  - forwards `SET_BYPASS`/`SET_PRESET`/`SET_CEILING`, checking only their shape;
+  - logs liveness changes in analyzerd's wording;
+  - supervision: READY=1, WATCHDOG=1 every 5 s from the poll loop, and the procstat-style
+    heartbeat line at 30 s, then every 10 min;
+  - exit codes: 0 stop, 1 internal, 2 args/page, 3 can't listen.
+- `ui/static/index.html`: meters, a status banner, and the controls. It makes no
+  external fetches.
+- Docs: ProposedStructure.md §3 (ui row), §5 (ui's outage view, heartbeat line), §6,
+  Verification; Terminology.md (ui).
+
+**Evidence (lab box):**
+- `python3 -m unittest discover -s ui/tests`: 31 tests pass. They cover liveness, the
+  parsers, the RFC 6455 §1.3 accept key, frame lengths 0-65536, and the rejected frames.
+- `make`, `make test` and `make asan` pass (no C changed).
+- End to end: a real `ctld --socket` and a scratch fake audiod that writes
+  `/dspunit-status`:
+  - no audiod: `no_status`;
+  - fake running: `up`, with meters;
+  - `kill -9`: `down` about 0.6 s after the kill, logged as
+    `audiod down: status heartbeat 1530 unchanged for 500 ms`;
+  - restart: `audiod restarted: heartbeat 1530 -> 73` and `audiod back after 1000 ms`;
+  - `SET_BYPASS 1` returned OK; a bad preset got `ERR 2 no such preset`; a string ceiling
+    was refused by ui;
+  - HTTP: 200, 404, 405, and 403 for a foreign Origin;
+  - ctld kill and restart: `ctld_down`, then it reconnected;
+  - SIGTERM: exit 0.
+
+**Not yet shown:** a run on the Pi as `dspunit`, and a ui.service unit (Aaron).

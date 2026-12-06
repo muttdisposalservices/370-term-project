@@ -224,7 +224,7 @@ Everything in this section is versioned under `os/` and `systemd/` and installed
 | **audiod** | C17, `src/audio/` | RT thread: SCHED_FIFO 80, core 3 (self-pinned in code, §2); non-RT thread: SCHED_OTHER, cores 0-1 (default affinity, not pinned); `mlockall` (process-wide) | ALSA `hw:` mmap full-duplex loop, paced by polling the mmap hw pointer each period (mechanism B) rather than blocking in `poll()`/`snd_pcm_wait()`. Per period it reads L/R, applies the current EQ biquads (19 × 1/3-octave, float64) and dynamics (comp/gate/**limiter**) to Source, writes to the DAC, and pushes raw L/R into the analysis ring. No malloc, no syscalls that block, no logging in the loop. |
 | **analyzerd** | C17, `analysis/` | SCHED_OTHER, core 2 (`CPUAffinity=2` in the unit, plan.md F6) | Reads the ring and estimates the acoustic delay between Source and System (GCC-PHAT, `analysis/gccphat.c`). It then computes the smoothed transfer function H(f) = System/Source (`analysis/xfer.c`) from Source delayed by that amount (§4) and derives *bounded* EQ corrections. These are published as a new coefficient set. Analysis uses a 32768-point FFT (our own radix-2, `src/common/fft.c`, plan.md F5) with a hop of 8192 (341 ms window, 2.9 Hz bins, ≈ 11.7 analyses/s). H(f) is reduced to the EQ's 19 third-octave bands, with edges 100·2^(b/3) Hz up to 8 kHz (centres 112 Hz–7.2 kHz). This is the graded "intelligence" and is all our code. |
 | **ctld** | C17, `src/ctl/` | SCHED_OTHER, cores 0-1 | Control plane on a Unix domain socket: presets, limits, bypass, meters. It translates UI requests into parameter writes and is the only producer of the param block. It samples the status block at 20 Hz and serves meters to the ui. Always a separate daemon from the UI: the UI is Python and never maps shm, ctld is the sole producer of the shm param block, and CLAUDE.md keeps graded mechanisms out of Python. |
-| **ui** | Python, `ui/` | cores 0-1 | LAN web interface. It talks only to ctld's socket and never maps shm. It pushes meters to the browser over a WebSocket at 20 Hz. **No graded mechanism lives here.** |
+| **ui** | Python, `ui/` | cores 0-1 | LAN web interface. It talks only to ctld's socket and never maps shm. It pushes meters to the browser over a WebSocket at 20 Hz. **No graded mechanism lives here.** Implemented (2026-12-06), stdlib only, since the Pi has no websocket package and apt is out once the firewall is up (§2). `ui/server.py` listens on port 8080 (`--port`) and serves one page (`ui/static/index.html`) plus `/ws`. It forwards bypass, preset and ceiling requests to ctld, which validates them. audiod's liveness comes from the METERS heartbeat (§5). |
 
 ### IPC (all in shared memory via `shm_open`)
 audiod creates all four segments; analyzerd and ctld only attach, and attach again by name
@@ -399,7 +399,20 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
   and stops within about 1 ms. A hang also trips the watchdog thread's stall exit (§2).
   **Resolved (resolved_issues.md C14, 2026-11-28):** confirmed on hardware -- it does
   not pop under either a clean or abrupt stream stop, so no free-running fallback is
-  needed.
+  needed. analyzerd logs the outage from its side. A status heartbeat frozen for
+  `STALL_MS` (or a new gen) gives `audiod down: ...`, and the heartbeat moving again
+  gives `audiod back after N ms` (src/common/peerwatch.h). This is the soak's daemon-side
+  detection and recovery.
+  - ui shows the same outage through ctld's socket (`ui/liveness.py`). ctld keeps
+    answering `GET_METERS` from the frozen block, so a reply that parses fine proves
+    nothing. A METERS heartbeat unchanged for 0.5 s shows as "audiod down", and one that
+    goes backwards is a restart. 0.5 s is 5×`STALL_MS` and 10 ui polls: it absorbs Python
+    pauses and ctld's per-wake sampling, and by then audiod has exited itself. `ERR 4`
+    (ctld has no status block) shows as "waiting for audiod".
+- **Heartbeat line:** every daemon logs
+  `heartbeat uptime=<s>s rss_kb=<n> fds=<n> <counters>`, 30 s after start and then every
+  10 min (src/common/procstat.h; `ui/server.py` writes the same format, with
+  `clients=`/`polls=`). tools/soakcheck.py checks these lines in the soak journal.
 - **xrun:** detect it via `snd_pcm_status` on either PCM, count it in the status block,
   and log from a non-RT thread. Recovery stops and relocks **both** capture and playback
   through the start sequence in §1 (`snd_pcm_prepare` both, start capture, let it settle,
@@ -527,7 +540,7 @@ src/common/        # shm ring, triple buffer, seqlock, logging, sd_notify wrappe
 src/audio/         # audiod
 src/ctl/           # ctld
 analysis/          # analyzerd: delay est., transfer fn, EQ solver (graded)
-ui/                # Python LAN UI (non-graded)
+ui/                # Python LAN UI (non-graded): server.py, ctld_client.py, liveness.py, ws.py, static/, tests/
 tools/             # Python capture/plot helpers (non-graded)
 os/                # cmdline.txt, config.txt fragments, nftables.conf, sshd_config.d/, rt-tune.sh, kernel/ (fallback build notes only)
 systemd/           # unit files, incl. rt-tune.service oneshot
@@ -573,3 +586,5 @@ tests/             # unit tests (biquads, ring, delay estimator, H(f)) on synthe
   outbound probe from the Pi (e.g. `curl` to an external host) fails.
 - `make test`, `make asan` and `make memcheck` pass. `make soakcheck` reports 0 xruns
   and a watchdog heartbeat for every daemon.
+- `python3 -m unittest discover -s ui/tests` passes. It isn't part of `make test` yet
+  (ShortPlan, Aaron).

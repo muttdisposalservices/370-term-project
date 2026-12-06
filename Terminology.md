@@ -4,6 +4,7 @@ A daemon is a long-running background process that systemd starts, watches and r
 audiod: the real-time audio loop. It reads the ADC, applies EQ and dynamics, writes to the DAC, and feeds raw samples to the analyzer.
 analyzerd: the graded part. It estimates delay, computes the transfer function and solves for the EQ.
 ctld: the control daemon, not "controller". It is the control plane on a Unix socket, handling presets, limits, bypass and meters. Always a separate C17 daemon from the UI -- the UI is Python and never maps shm, and ctld is the sole producer of the shm param block.
+ui: the LAN web interface (`ui/server.py`), Python and ungraded. It asks ctld for meters 20 times a second and pushes them to the browser over a WebSocket, a long-lived connection the server can send on at any time. It decides audiod is down when the METERS heartbeat stops moving (`ui/liveness.py`).
 src/common/
 shm ring: a ring buffer in shared memory (/dev/shm), meaning a fixed-size circular queue that two processes map at the same time. Your design specifies a lock-free SPSC ring (single-producer, single-consumer): audiod writes and analyzerd reads.
 seqlock: a sequence lock. The writer bumps a counter before and after each update. A reader retries if the counter was odd or changed while it was reading. Writers never wait, but readers may have to retry. It protects the audiod → ctld meter/status block (`src/common/seqlock.h`, resolved_issues.md C10). Coefficients and params go through triple buffers, not a seqlock.
