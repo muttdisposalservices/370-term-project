@@ -120,7 +120,7 @@ static void test_open_mode_and_close(void) {
     TEST_CHECK(srv.listen_fd >= 0);
     TEST_EQ(stat(path, &st), 0);
     TEST_CHECK(S_ISSOCK(st.st_mode));
-    TEST_EQ(st.st_mode & 0777u, 0600u);
+    TEST_EQ(st.st_mode & 0777u, 0660u);
 
     sock_server_close(&srv);
     TEST_CHECK(!srv.listening);

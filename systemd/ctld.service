@@ -11,6 +11,7 @@ Restart=on-failure
 RestartPreventExitStatus=21 22
 User=dspunit
 RuntimeDirectory=ctld
+RuntimeDirectoryMode=0750
 ExecStart=/usr/local/bin/ctld
 
 [Install]

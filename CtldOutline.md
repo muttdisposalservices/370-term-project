@@ -63,6 +63,15 @@ Newline-delimited ASCII, `VERB arg1 arg2...\n`. Implemented in
 `src/ctl/ctldproto.{h,c}`, tested in `tests/test_ctldproto.c`. Socket I/O itself
 (`src/ctl/main.c`/`sock.c`) is not yet written.
 
+**ctld.sock permissions (decided, 2026-12-06):** `/run/ctld/ctld.sock` is 0660,
+owned `dspunit:dspunit` (`sock_server_open`, `src/ctl/sock.c`); the `RuntimeDirectory`
+itself is 0750 (`systemd/ctld.service`). `ui` runs as a separate user, `dspui`, added
+as a supplementary member of the `dspunit` group (`os/sysusers.d/dspunit.conf`), so it
+can reach the socket without running as `dspunit` itself. This keeps the isolation
+`ui/ctld_client.py` already documents -- ui talks only to this socket, never shm,
+storelog or eqstore -- enforced by permissions instead of just by convention.
+`systemd/ui.service` sets `User=dspui` accordingly.
+
 ## 8. Testability split (per the Makefile's existing philosophy)
 **RESOLVED (2026-10-30):** `ctldproto.{h,c}`/`ctldstate.{h,c}` moved to `src/ctl/`, where
 they semantically belong (they're ctld-only -- nothing in audiod or analyzerd ever

@@ -62,8 +62,12 @@ Transcripts deferred to final submission. Finished items and their evidence live
   `Requires=rt-tune.service`, now that rt-tune.sh fails only on real tuning failures. That
   blocker is cleared. `audiod.service` still has `Wants=`. Switch it, or say in plan.md
   why not.
-- **ctld.sock access.** It's 0600 and owned by `dspunit`. Decide ui's user, or a group
-  with 0660. This blocks ui.
+- **ctld.sock access (RESOLVED 2026-12-06).** `ctld.sock` is now 0660, `dspunit`-owned
+  (`src/ctl/sock.c`); `RuntimeDirectory` is 0750 (`systemd/ctld.service`). ui runs as a
+  new `dspui` user, added as a supplementary member of the `dspunit` group
+  (`os/sysusers.d/dspunit.conf`), rather than as `dspunit` itself. `CtldOutline.md` §7
+  has the writeup. `systemd/ui.service` (still to be created, ui-wiring task) should set
+  `User=dspui`.
 - **Bypass in METERS.** Unblocked: add `st->bypass` to `ctld_proto_fmt_meters` (the
   status block is now 88 B). Then on the Pi: `SET_BYPASS 1` should make analyzerd's
   STATUS show `EQ frozen (bypass)` and stop the publish count; `SET_BYPASS 0` should
@@ -111,7 +115,7 @@ Transcripts deferred to final submission. Finished items and their evidence live
   - `systemd/ui.service`:
     - `Type=notify`, `WatchdogSec=10`;
     - `After=`/`Wants=ctld.service`, `Restart=on-failure`, `RestartPreventExitStatus=2 3`;
-    - `User=` per the ctld.sock decision;
+    - `User=dspui` (ctld.sock decision, resolved above);
     - `ExecStart=/usr/bin/python3 -u <install>/ui/server.py`.
 
     ui sends READY=1, WATCHDOG=1 every 5 s, and the heartbeat line at 30 s, then every
@@ -155,8 +159,9 @@ Transcripts deferred to final submission. Finished items and their evidence live
 - **Docs:** re-export `images/dsp-architecture.png` from the SVG (issues.md §7).
 
 ### Blocked on Aaron
-- **ui on the Pi** (ctld.sock decision): `sudo -u dspunit python3 -u ui/server.py`, over
-  `ssh -L 8080:localhost:8080`. Bypass there should give `EQ frozen (bypass)`.
+- **ui on the Pi** (ctld.sock decision resolved; `ui.service` itself still to be wired):
+  `sudo -u dspui python3 -u ui/server.py`, over `ssh -L 8080:localhost:8080`. Bypass
+  there should give `EQ frozen (bypass)`.
 - **soakcheck on the Pi** (`make soakcheck` target).
 
 ## Notes
