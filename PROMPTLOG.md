@@ -93,3 +93,8 @@ Pushing to repo.
 - Implemented soakcheck plan from last night. make/test/asan pass, so moving into per-daemon logging and audiod death logging. Also noted Makefile changes for Aaron. Added procstat.c/h and peerwatch.c/h for logging between daemons; if one goes down, another can catch and log it. Updated daemon logging + added tests.
 - Drafted basic ui implementation and decided on stdlib websocket transport. Added status monitor (liveness.py), ctld client, websocket (ws.py), LAN webserver (server.py), HTML file, and tests for the first three. Noted a ctld bypass inconsistency for Aaron. Battery passed, so updating all docs and committing.
 - Scratched compressor and gate plans for deadline, since EQ/lim is all people really need in practice (for something this low-caliber).
+- Asked for a review of Aaron's evidence in his push wrt. the Pi's bringup failure. Added notes on what logs are necessary.
+
+# 12/7 [Hazel]
+- Gave Claude the AT2020's response curve (published by Audio Technica in their spec sheet) for populating miccurve.c. Claude digitized the curve for more precise values along the sampling range within +-0.3dB with an additional +-1db from the abuse I've put that mic through. punk shows rock or wtv. Also resolved the saved dspunit eq gains with said curve.
+- Asked for the logic behind the NaN coherence issue. (likely cause) If cross-correlation is weak, GCC-PHAT returns a delay that transfer() won't use, so if every hop in a second is as such, the delay is untrusted. Fixing this requires an analyzerd journal + record from Aaron when this happens, so I updated the plan doc to notify him and my bullet for when it comes back.

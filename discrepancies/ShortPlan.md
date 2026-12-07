@@ -27,8 +27,11 @@ Transcripts deferred to final submission. Finished items and their evidence live
   - STATUS lines showing EQ convergence with ctld publishing;
   - after convergence, `systemctl restart analyzerd`: the journal should show
     "EQ gains restored".
-- **`coh: nan` evidence.** Send the raw log file, or the dump output plus the record's
-  seq.
+- **`coh: nan` evidence.** Send:
+  - the raw log file, or the dump output for the record's seq and its neighbours
+    (seq−1, seq+1);
+  - analyzerd's journal around that time (`journalctl -u analyzerd`), especially any
+    `attached to ring`, `bypass`, `delay moved` or `non-finite transfer state` lines.
 - **RT kernel + full CPU isolation: real instability, unresolved.** With `isolcpus=3
   nohz_full=3 rcu_nocbs=3` (the intended full set) and the UMC202HD attached -- which
   auto-starts the already-enabled daemons via `BindsTo=dev-umc202hd.device` -- the Pi
@@ -142,16 +145,21 @@ Transcripts deferred to final submission. Finished items and their evidence live
 ## Hazel
 
 ### Checkpoint
-- **`coh: nan` with a valid delay** (needs the record). Likely by design (summary.h):
-  delay is logged for every GCC-PHAT estimate; coherence only when `transfer()`
-  (analysis/main.c) gets an aligned H(f). Each hop skipped it if:
-  - peak < `AZ_PEAK_MIN` (not in the record);
-  - delay > history, ≈ 170 ms (`delay_ms`);
-  - H(f) was reset (`resets`).
+- **`coh: nan` with a valid delay** (needs Aaron's record and journal). Likely by design
+  (summary.h): delay is logged for every GCC-PHAT estimate; coherence only when
+  `transfer()` (analysis/main.c) reaches an aligned H(f). NaN means every hop with a
+  delay that second returned early, by one of:
+  - peak < `AZ_PEAK_MIN` (not in the record). Signature: `resets 0`, `valid_hops`
+    ≈ 8-11. Most likely.
+  - window warm-up after a refill (ring attach, bypass change): `fill < AZ_N + h_delay`
+    skips the first one or two GCC hops. Signature: `resets ≥ 1` here or at seq−1, low
+    `valid_hops`, an `attached to ring`/`bypass` journal line.
+  - xfer `-ERANGE`. Signature: `resets ≥ 1` plus `non-finite transfer state` in the
+    journal.
+  - Not causes: delay beyond history (`AZ_MAX_LAG` 100 ms < 170 ms history,
+    static-asserted); a realign reset (it carries on to `xfer_update` the same hop).
 
 ### Next (no hardware)
-- **Mic curve:** fill `analysis/miccurve.c` (currently zeros) from the AT2020's published
-  response.
 - **Docs:** re-export `images/dsp-architecture.png` from the SVG (issues.md §7).
 
 ### Blocked on Aaron
