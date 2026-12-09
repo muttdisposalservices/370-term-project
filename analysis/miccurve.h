@@ -3,10 +3,9 @@
  * isn't "corrected" into the room. Only its shape matters: the solver
  * removes the level.
  *
- * Mic: Audio-Technica AT2020 (may change; ShortPlan.md). The table is all
- * zero, i.e. the mic is treated as flat, until its values are taken from the
- * published response or measured. Changing mic is a change to miccurve.c
- * only. */
+ * Mic: Audio-Technica AT2020 (may change; ShortPlan.md). The table holds
+ * the published response, read from the manufacturer's plot; this mic's own
+ * could be measured instead. Changing mic is a change to miccurve.c only. */
 #ifndef MICCURVE_H
 #define MICCURVE_H
 
