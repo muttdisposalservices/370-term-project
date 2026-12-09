@@ -109,3 +109,83 @@ Each should run about as long as the 100+ min stock soak, with items A-E collect
 - Stock kernel (`-rpi-2712`), **all three** params: `isolcpus=3 nohz_full=3 rcu_nocbs=3`.
 - Only after both: RT kernel, all three params, plus `rt-tune.sh`. Run it with the
   UMC202HD attached; it exits with an error if no `xhci_hcd` IRQ exists.
+
+## 5. Trial 1 results (2026-12-08): RT kernel, no isolation — crash reproduced
+
+Ran short (~2.5 min to failure, not the full 100+ min) because of time, but it failed fast
+enough that duration wasn't the limiting factor. Setup matched the original stock soak:
+phone into line-in playing music, mic live picking up the background music.
+
+### Config
+- `uname -a`: `Linux audioPiCS370 6.18.65+rpt-rpi-v8-rt #1 SMP PREEMPT_RT Debian
+  1:6.18.65-1+rpt1 (2026-11-27) aarch64 GNU/Linux`
+- `/proc/cmdline` had `isolcpus=3 nohz_full=3 rcu_nocbs=3` stripped (edited
+  `/boot/firmware/cmdline.txt`, backup at `/boot/firmware/cmdline.txt.trial3-backup`,
+  rebooted). Everything else in cmdline unchanged.
+- `scaling_governor` was already `performance` fresh off this boot, before `rt-tune.sh`
+  was run manually at all. It's a boot-time default on this image, not something
+  `rt-tune.sh` itself is responsible for setting here — needs tracking down where that
+  comes from (no obvious systemd unit found yet).
+- `related_cpus` for policy0: `0 1 2 3` — confirmed, one cpufreq policy for all four
+  cores, matching item 1's concern.
+
+### Timeline
+- `21:02:47` — UMC202HD enumerates: `usb 3-1: New USB device found ... Product:
+  UMC202HD 192k, Manufacturer: BEHRINGER`, on `xhci-hcd.1` (USB bus 3).
+- `21:02:48–49` — `audiod` starts (`systemctl status`: active, PID 1424);
+  `snd-usb-audio` driver registers.
+- `21:02:50` — **8 consecutive** `xhci-hcd xhci-hcd.1: WARN: buffer overrun event for
+  slot 1 ep 4 on endpoint` lines, back to back, no other message between them.
+- Same moment — both external capture sessions (external `dmesg -wT` and the
+  power-polling loop, both run from a separate machine per item A) die mid-stream.
+  The power log's last clean sample is `21:02:48.179302402`, `throttled=0x0`, temp
+  42.2'C, `frequency(0)=2400020480` — nothing unusual right up to the cutoff. The
+  dmesg capture file ends mid-burst, right after the 8th overrun line.
+- Several minutes later, observed live at the physical console (not in any log):
+  shell stopped completing commands — typed characters echoed, Enter never returned
+  a new prompt. Tried SysRq at the physical keyboard (Alt+SysRq+W/T/L): kernel
+  decoded the key and printed `"this sysrq operation is disabled"` to the screen each
+  time — i.e. the kernel was still alive enough to handle an interrupt and write to
+  the console, it's just that Raspberry Pi OS's default sysrq policy bitmask doesn't
+  include the debug-dump functions. Not evidence either way on its own, but rules out
+  a totally dead kernel at that point.
+- System then rebooted on its own, hung on the boot/reboot screen, and repeated the
+  same failure ~30s later (consistent with `audiod.service` being `enabled` and
+  systemd retrying it automatically before the system had fully stabilized). UMC202HD
+  was unplugged to break the loop.
+- First boot after recovery: `/proc/device-tree/chosen/power/power_reset` =
+  `00 00 00 00`, `/proc/device-tree/chosen/power/usb_over_current_detected` =
+  `00 00 00 00`. No over-current flagged, no power-loss/brownout reset reason
+  recorded.
+
+### What this changes
+- **This reproduced with zero isolation params set.** That's evidence against the
+  "FIFO thread on an isolated core starves housekeeping" hypothesis in section 2 —
+  there is no isolated core in this trial for anything to be starved on.
+- The proximate, logged event is a **USB xHCI buffer-overrun storm on the audio
+  endpoint**, starting the same second `audiod`'s RT thread goes live, not a generic
+  "core pegged at 100%" symptom. Something is keeping the kernel from servicing that
+  endpoint's isochronous transfers in time right as the RT thread starts.
+- **Zero `power_reset` / zero `usb_over_current_detected` contradicts `Components.md`
+  line 45's "CONFIRMED (2026-12-04) brownout."** This looks like a software or
+  watchdog-triggered reboot (`reboot=w` is in cmdline, `bcm2835-wdt` is active), not a
+  power event. Per section 2's note, one of the two claims needs correcting — this is
+  that correction, pending review.
+
+### Still open
+- Item B (previous boot's journal) is still unusable: `Storage=persistent` was set via
+  an `/etc/systemd/journald.conf.d/` drop-in (which `systemd-analyze cat-config`
+  confirms should win over the vendor's `/usr/lib/systemd/journald.conf.d/
+  40-rpi-volatile-storage.conf`), restarted, and `journalctl --header` still reports
+  the runtime journal path (`/run/log/journal/...`), not a system one. Not resolved
+  this session; the boot that just crashed has no retrievable journal (`/run` is
+  tmpfs, wiped by the power-off before anything could be flushed).
+- Trial 2 (stock kernel, all three isolation params) not yet run.
+- Trial 1 ran ~2.5 min, well short of the 100+ min the stock soak ran — it failed fast
+  enough that this likely didn't matter here, but it means we don't have a "ran the
+  full comparable duration and stayed up" result for this config, only a fast-failure
+  result.
+- Why the busy-spin RT thread starting correlates, within ~1-2 seconds, with the xHCI
+  endpoint on a *different* USB controller (`xhci-hcd.1`, bus 3) overrunning is not
+  explained yet — worth checking `/proc/interrupts` and RT thread CPU affinity /
+  `sched_rt_runtime_us` next, not guessing at a fix from this alone.
