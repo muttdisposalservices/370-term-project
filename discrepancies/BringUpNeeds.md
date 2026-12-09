@@ -366,3 +366,174 @@ throughout is still worth doing if time allows.
   way through, and someone checking the running kernel's actual `.config` for
   `CONFIG_RCU_NOCB_CPU`/`CONFIG_NO_HZ_FULL` to confirm the inference above directly
   instead of from the symptom.
+
+Trial 3 itself ran 49 minutes clean, then (after an accidental physical power-off
+interrupted it) 22+ minutes clean again on the restart, before attention moved to
+section 7 below. Not yet run to the full 100+ min target in one unbroken stretch.
+
+## 7. New, separate finding (2026-12-09): a continuous audiod xrun storm, unrelated to
+## the RCU-stall work above -- not fixed tonight, flagged for Hazel
+
+Every claim below has its raw command+output attached, same as section 6.
+
+### How it was found
+`analyzerd` was reading `"analysing: no estimate yet (Source below gate?)"`. Checked the
+UMC202HD's own level meter first -- SIG lit, CLIP active (gain was then backed off) --
+so a low Source level didn't fit, and the gate itself is generous (`-50 dBFS` RMS,
+`analysis/main.c:77`). `tools/storelog_dump.py` (copied by hand onto the Pi tonight as
+`~/storelog_dump.py`; not currently in `make deploy`'s file set) read
+`/var/lib/dspunit/levels.dlog` directly:
+```
+aaronpi@audioPiCS370:~ $ sudo python3 ~/storelog_dump.py --follow --last 5 /var/lib/dspunit/levels.dlog
+seq      32599  off    2607920  t     4577.5s  hops  0/0   src   -inf rms   -inf pk  sys   -inf rms   -inf pk  no estimate  drop 0  resets 0  frames 0
+seq      32600  off    2608000  t     4578.5s  hops  0/0   src   -inf rms   -inf pk  sys   -inf rms   -inf pk  no estimate  drop 0  resets 0  frames 0
+seq      32601  off    2608080  t     4579.5s  hops  0/0   src   -inf rms   -inf pk  sys   -inf rms   -inf pk  no estimate  drop 0  resets 0  frames 0
+```
+Not a low level -- `hops 0/0, frames 0` on every record. `analyzerd` never reads a single
+audio hop from the ring, at all. The same log shows this worked earlier the same boot:
+```
+seq      27346  off    2187680  t     3175.0s  hops 12/12  src  -45.4 rms  -40.0 pk  sys  -85.0 rms  -71.9 pk  delay    9.34 ms  coh  nan  drop 0  resets 0  frames 98304
+seq      27363  off    2189040  t     3192.0s  hops 12/12  src  -45.4 rms  -39.9 pk  sys  -83.3 rms  -69.0 pk  delay    4.07 ms  coh  nan  drop 0  resets 0  frames 98304
+```
+`audiod`'s own journal (not `analyzerd`'s -- that was the original suspect, wrongly)
+showed the real cause:
+```
+aaronpi@audioPiCS370:~ $ journalctl -u audiod -b 0 --no-pager | tail -40
+Dec 09 00:44:25 audioPiCS370 audiod[1243]: audiod: xrun: 142217 total, relocked
+Dec 09 00:44:25 audioPiCS370 audiod[1243]: audiod: xrun: 142218 total, relocked
+Dec 09 00:44:25 audioPiCS370 audiod[1243]: audiod: xrun: 142219 total, relocked
+Dec 09 00:44:25 audioPiCS370 audiod[1243]: audiod: xrun: 142220 total, relocked
+Dec 09 00:44:25 audioPiCS370 audiod[1243]: audiod: xrun: 142221 total, relocked
+Dec 09 00:44:26 audioPiCS370 audiod[1243]: audiod: xrun: 142255 total, relocked
+Dec 09 00:44:26 audioPiCS370 audiod[1243]: audiod: xrun: 142256 total, relocked
+```
+Dozens of xrun/relock cycles logged within the same one-second window -- far faster than
+any real audio period rate. This fully explains `hops 0/0`: `audiod` never holds a
+stable capture/playback window long enough to write anything `analyzerd` can read.
+
+### Ruled out tonight, each with its own test and evidence
+
+**Not a stale/diagnostic binary** -- `audiod`'s own startup line confirms the real,
+reverted config is what's running (`AUDIOD_PERIODS` = 2, section 6's diagnostic was
+never left in):
+```
+aaronpi@audioPiCS370:~ $ journalctl -u audiod -b 0 --no-pager | grep -E 'capture:|playback:' | head -5
+Dec 09 00:21:26 audioPiCS370 audiod[772]: audiod: capture: S32_LE, 96000 Hz, period 48, buffer 96
+Dec 09 00:21:27 audioPiCS370 audiod[772]: audiod: playback: S32_LE, 96000 Hz, period 48, buffer 96
+Dec 09 00:21:29 audioPiCS370 audiod[772]: audiod: close playback: No such device
+Dec 09 00:21:29 audioPiCS370 audiod[772]: audiod: close capture: No such device
+Dec 09 00:25:27 audioPiCS370 audiod[1243]: audiod: capture: S32_LE, 96000 Hz, period 48, buffer 96
+```
+
+**Not fixed by a plain `audiod` restart**, with the UMC202HD confirmed physically
+present (SIG lit, no CLIP):
+```
+aaronpi@audioPiCS370:~ $ sudo systemctl restart audiod; sleep 5; journalctl -u audiod -b 0 --no-pager | tail -15
+Dec 09 00:45:30 audioPiCS370 audiod[1405]: audiod: xrun: 866 total, relocked
+Dec 09 00:45:30 audioPiCS370 audiod[1405]: audiod: xrun: 867 total, relocked
+Dec 09 00:45:30 audioPiCS370 audiod[1405]: audiod: xrun: 879 total, relocked
+Dec 09 00:45:30 audioPiCS370 audiod[1405]: audiod: xrun: 880 total, relocked
+```
+A brand-new process, 880 xruns within 5 seconds of starting.
+
+**Not a USB enumeration/speed problem** -- `lsusb -t` shows the UMC202HD correctly
+negotiated at 480M high-speed, no downgrade, before and after the port change tested
+below:
+```
+aaronpi@audioPiCS370:~ $ lsusb -t
+/:  Bus 003.Port 001: Dev 001, Class=root_hub, Driver=xhci-hcd/2p, 480M
+    |__ Port 001: Dev 003, If 0, Class=Audio, Driver=snd-usb-audio, 480M
+    |__ Port 001: Dev 003, If 1, Class=Audio, Driver=snd-usb-audio, 480M
+    |__ Port 001: Dev 003, If 2, Class=Audio, Driver=snd-usb-audio, 480M
+    |__ Port 001: Dev 003, If 3, Class=Application Specific Interface, Driver=[none], 480M
+```
+
+**Not matched by kernel-level USB errors** -- `dmesg -T` right at the restart shows only
+the familiar one-time startup overrun transient (section 6), nothing repeating anywhere
+near the xrun rate:
+```
+aaronpi@audioPiCS370:~ $ dmesg -T | tail -20
+[Wed Dec  9 00:45:24 2026] xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[Wed Dec  9 00:45:24 2026] xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+```
+Two lines, once, at restart -- not dozens per second. The kernel/USB layer isn't
+reporting trouble; whatever's failing is at or above `audiod`'s own ALSA-level recovery
+loop.
+
+**Not fixed by a real hardware power-cycle of the UMC202HD itself** (unplugged from
+USB -- it's bus-powered, so this fully power-cycles it -- and replugged):
+```
+[Wed Dec  9 00:51:47 2026] usb 3-1: USB disconnect, device number 3
+[Wed Dec  9 00:52:29 2026] usb 3-1: new high-speed USB device number 4 using xhci-hcd
+[Wed Dec  9 00:52:29 2026] usb 3-1: Product: UMC202HD 192k
+[Wed Dec  9 00:52:29 2026] usb 3-1: Manufacturer: BEHRINGER
+```
+```
+aaronpi@audioPiCS370:~ $ journalctl -u audiod -b 0 --no-pager | tail -15
+Dec 09 00:53:15 audioPiCS370 audiod[1483]: audiod: xrun: 5463 total, relocked
+Dec 09 00:53:15 audioPiCS370 audiod[1483]: audiod: xrun: 5477 total, relocked
+```
+A fresh device enumeration (`device number 4`) and a fresh `audiod` process (PID 1483)
+still hit 5477 xruns within under a minute.
+
+**Not fixed by moving to a different USB port** on the Pi:
+```
+aaronpi@audioPiCS370:~ $ lsusb -t
+/:  Bus 001.Port 001: Dev 001, Class=root_hub, Driver=xhci-hcd/2p, 480M
+    |__ Port 001: Dev 003, If 0, Class=Audio, Driver=snd-usb-audio, 480M
+    |__ Port 002: Dev 002, If 0, Class=Human Interface Device, Driver=usbhid, 1.5M
+```
+```
+aaronpi@audioPiCS370:~ $ journalctl -u audiod -b 0 --no-pager | tail -10
+Dec 09 00:58:11 audioPiCS370 audiod[1561]: audiod: xrun: 924 total, relocked
+Dec 09 00:58:11 audioPiCS370 audiod[1561]: audiod: xrun: 933 total, relocked
+```
+UMC202HD moved from bus 3/port 1 to bus 1/port 1; PID 1561 (a fresh restart on the new
+port) hit 933 xruns within seconds.
+
+**Not a power-delivery/cable-sag problem** -- checked while the storm was actively
+running:
+```
+aaronpi@audioPiCS370:~ $ vcgencmd get_throttled
+throttled=0x0
+```
+No under-voltage detected, ever, this boot.
+
+**Not sensitive to physically flexing the cable.** User gently flexed the USB cable at
+both ends while watching `journalctl -u audiod -f` live; reported "doesn't change
+anything" -- a direct observation, not a captured log, noted honestly as such.
+
+**Not an IRQ-affinity drift onto the isolated core.** Hypothesis: `rt-tune.service`
+redistributes IRQs only once, at boot (`Type=oneshot`), so a *new* IRQ handed to the
+UMC202HD after tonight's several hot-unplugs/port-changes could in principle land back
+on CPU 3 and be starved by `audiod`'s RT thread the same way `rcuc/3` is (section 6).
+Checked directly:
+```
+aaronpi@audioPiCS370:~ $ grep -iE "xhci" /proc/interrupts
+130:     193412          0          0          0 rp1_irq_chip  31 Edge      xhci-hcd:usb1
+135:     638481          0          0          0 rp1_irq_chip  36 Edge      xhci-hcd:usb3
+```
+All interrupt counts for both xHCI lines are in the CPU-0 column; zero on CPU 3. Ruled
+out.
+
+### What's left, not yet tested
+- A genuinely different USB cable -- only one cable on hand tonight that can power the
+  UMC202HD, so this specific variable couldn't be isolated from the rest.
+- Reading `audiod`'s actual capture/playback/xrun-recovery code (`src/audio/main.c`,
+  Hazel's file) to see what changed state partway through the earlier working stretch of
+  the same boot (valid hops through `t=3192s` per the storelog above, broken by
+  `t=4577s`) -- not done tonight. This is a multi-file/algorithmic area, so per the
+  project's own workflow rules it needs a plan and Hazel's sign-off before anyone edits
+  it, not a diagnostic poke.
+- Whether the UMC202HD's own gain knob being adjusted live (around the same window this
+  broke, per the user's own account earlier in troubleshooting) is coincidence or
+  related -- not established either way; noted only as a timing correlation, not a
+  claimed cause.
+
+### Status: unresolved, not fixed
+`audiod`'s own capture/playback loop is continuously hitting xruns and recovering, for a
+reason not yet identified -- separate from, and only found while chasing, the RCU-stall
+work in section 6. Nothing in `src/audio/main.c` was changed to investigate this
+tonight. Also worth flagging: `tools/storelog_dump.py` was very useful for this and is
+not currently in `make deploy`'s file set (only hand-copied to `~/storelog_dump.py` on
+the Pi) -- might be worth adding, Hazel's call since it's in `tools/`.
