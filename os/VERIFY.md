@@ -6,6 +6,16 @@ config, not C logic. Every item below must be checked with pasted real output
 
 ## Known gaps, not solved by the current os/ files
 
+- **Persistent journal across reboot: RESOLVED (2026-12-09), confirmed on real
+  hardware.** See discrepancies/BringUpNeeds.md §3/§5-6 for the history: the
+  hand-applied drop-in on the Pi previously needed a full reboot to take effect
+  after being set, for a reason never nailed down, and wasn't tracked in the repo.
+  `os/journald.conf.d/99-persistent.conf` (`Storage=persistent`) is now tracked and
+  installed by `make deploy`'s printed steps, along with
+  `systemd-tmpfiles --create --prefix /var/log/journal` instead of a bare `mkdir`
+  (`mkdir` alone doesn't set the ownership/permissions journald expects). Confirmed
+  on `audioPiCS370` across a real `sudo reboot` -- see the checklist item below for
+  the pasted evidence.
 - **Makefile boot-partition merge: RESOLVED (2026-10-29).** `os/merge-boot-config.sh` now
   idempotently applies `cmdline.txt`'s isolation params and `config.txt`'s `kernel=` line,
   rsynced by `make deploy` along with the rest of `os/` and printed as the manual step to
@@ -81,3 +91,22 @@ config, not C logic. Every item below must be checked with pasted real output
       on this Pi** -- `os/nftables.conf` hasn't been enabled yet at all, so the required
       ordering holds trivially. Re-check this item again once `nftables` actually gets
       enabled, since this evidence only covers "not yet," not the final state.
+- [x] Persistent journal survives a **real** reboot (power-cycle or `sudo reboot`, not
+      just `systemctl restart systemd-journald`) -- confirmed 2026-12-09 on
+      `audioPiCS370`, after installing `os/journald.conf.d/99-persistent.conf` and
+      `systemd-tmpfiles --create --prefix /var/log/journal` per the Makefile's deploy
+      steps, then a real `sudo reboot`:
+      ```
+      $ journalctl --list-boots
+      -16 ... Tue 2026-12-08 20:51:08 MST ...
+      ...
+       -1 01c375e2...  Wed 2026-12-09 10:39:59 MST  Wed 2026-12-09 11:2x MST
+        0 0c2e2e6d...  Wed 2026-12-09 11:20:47 MST  Wed 2026-12-09 11:4x MST
+      $ journalctl --header | grep -i 'File Path'
+      File path: /var/log/journal/0096483ced7f49ee99a68946c44d8214/system.journal
+      ```
+      17 boots listed (`-16` through `0`); boot `-1` ends and boot `0` begins exactly
+      at the `sudo reboot` just performed, and the journal for every prior boot back to
+      `2026-12-08 20:51` is still retrievable. File path confirms `/var/log/journal/`,
+      not `/run/log/journal/`. This is the item BringUpNeeds.md §3/§5-6 never got to
+      confirm reliably -- now closed with real evidence.

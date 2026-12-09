@@ -67,6 +67,12 @@ LAN UI + deploy SSH (`ProposedStructure.md §2`, `CLAUDE.md` hard constraints). 
 - **`sshd_config.d/10-dspunit-key-only.conf`** — drop-in picked up automatically by
   Raspberry Pi OS's stock `sshd_config`'s `Include`; disables password and
   challenge-response auth.
+- **`journald.conf.d/99-persistent.conf`** — drop-in setting `Storage=persistent`, so
+  the journal survives a reboot (needed to debug the power-loss events in
+  `discrepancies/BringUpNeeds.md` §7). Installed by `make deploy`'s printed steps
+  alongside `systemd-tmpfiles --create --prefix /var/log/journal`. **Confirmed on real
+  hardware (2026-12-09)** across an actual `sudo reboot` on `audioPiCS370` — see
+  `os/VERIFY.md`'s checklist for the pasted evidence.
 - **`rt-tune.sh`** — POSIX `sh`, idempotent. Moves the UMC202HD's xHCI IRQ(s), and every
   other IRQ, to cores 0-1 -- **never core 3**, which belongs to audiod's RT thread alone
   (core 2 stays analyzerd's; ProposedStructure.md §2 C6: a hardirq preempts even

@@ -180,6 +180,13 @@ phone into line-in playing music, mic live picking up the background music.
   the runtime journal path (`/run/log/journal/...`), not a system one. Not resolved
   this session; the boot that just crashed has no retrievable journal (`/run` is
   tmpfs, wiped by the power-off before anything could be flushed).
+  *Later: resolved 2026-12-09 -- the drop-in is now tracked as
+  `os/journald.conf.d/99-persistent.conf`, installed by `make deploy`'s printed steps
+  together with `systemd-tmpfiles --create --prefix /var/log/journal` (a bare `mkdir`
+  doesn't set the ownership journald expects, which is the likely reason this needed
+  an untracked extra reboot before). Confirmed across a real `sudo reboot` on
+  `audioPiCS370`; see `os/VERIFY.md`'s checklist for the pasted
+  `journalctl --list-boots`/`--header` evidence.*
 - Trial 2 (stock kernel, all three isolation params) not yet run.
 - Trial 1 ran ~2.5 min, well short of the 100+ min the stock soak ran — it failed fast
   enough that this likely didn't matter here, but it means we don't have a "ran the
@@ -600,6 +607,57 @@ is her call.
 - The right deadline value/approach for `wait_capture()` (and whether `wait_playback()`,
   same one-period deadline, has the same problem under load -- not tested separately
   tonight since the storm already fully explained `wait_capture()`'s role alone).
+
+## 8. New finding (2026-12-09, later session): RCU stall recurred at t=28s with
+## isolcpus=3 PRESENT, during AUDIOD_STALL_PERIODS hardware test -- unresolved,
+## flagged for Hazel, NOT fixed
+
+Testing `f94026d` (`AUDIOD_STALL_PERIODS=8`, section 7's candidate fix) on hardware for
+the first time. Real crash observed (Pi hung, auto-rebooted, recrashed -- user had to
+unplug the UMC202HD to break the loop). Journal persistence (now fixed, see
+`os/VERIFY.md`) made this fully retrievable for the first time.
+
+**Confirmed via `/proc/cmdline` at the time of the stall:**
+```
+... isolcpus=3 nohz_full=3 rcu_nocbs=3
+```
+`isolcpus=3` was present and active -- not the missing-isolation scenario from trial 1.
+
+**Confirmed via `journalctl -b 0 -o short-monotonic`:**
+```
+[   28.652021] audioPiCS370 kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
+[   28.652184] audioPiCS370 kernel: CPU: 3 UID: 985 PID: 852 Comm: audiod ...
+[   35.649871] audioPiCS370 audiod[759]: audiod: heartbeat uptime=30s ... xruns=0 ...
+```
+Stall hit at **t=28s**, far faster than trial 1 (no isolation at all, t=209s) and trial 3
+(isolation present, 49+ min clean, section 6). The `xruns=0` heartbeat at t=35s suggests
+the thing this commit targets (the section 7 xrun storm) is not obviously broken by
+itself -- the regression looks like it's in the section 6 RCU-stall mechanism instead.
+
+**Hypothesis only, not confirmed, not acted on -- Hazel's call:** `AUDIOD_STALL_PERIODS=8`
+widens `wait_capture()`/`wait_playback()`'s busy-spin window from 1 period (~0.5ms) to 8
+periods (~4ms) at `period 48 @ 96000 Hz`. That's up to 8x longer the RT thread can
+continuously peg CPU 3 per call before timing out. Plausible that this eats into the
+margin `isolcpus=3` was relying on to let `rcuc/3` run, reintroducing section 6's
+starvation as a side effect of fixing section 7's storm. **Not verified against any
+alternative explanation** (e.g. this run's specific load/timing, something separate) --
+flagging the correlation and the specific numbers, not claiming the mechanism.
+
+**Boots -9 through -2 (the actual crash-reboot-crash loop, ~13:15-13:25 MST) not yet
+pulled in full** -- only the live t=28s stall (boot 0) and the register check were
+captured before this session had to stop for a deadline. `power_reset` /
+`usb_over_current_detected` register check also not yet completed (command given,
+output not yet collected).
+
+**Current hardware state, left safe:** UMC202HD physically unplugged, `audiod.service`
+`inactive (dead)` (dependency failure on the missing device -- not crash-looping).
+Safe to leave as-is.
+
+### Status: NOT resolved, NOT reverted either -- `f94026d` is still the live code and
+### still on `origin/main`. Next session needs: pull boots -9..-2 in full, the register
+### check, and Hazel's judgment call on whether to revert the widening, try a smaller
+### multiplier, or address the RCU-starvation mechanism directly instead of via the
+### deadline value at all.
 
 ### Status: root cause found, fix is Hazel's call to make
 Separate from, and only found while chasing, the RCU-stall work in section 6. Also worth
