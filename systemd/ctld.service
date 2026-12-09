@@ -1,0 +1,17 @@
+[Unit]
+Description=ctld: control daemon
+Documentation=file:CtldOutline.md
+After=audiod.service
+Wants=audiod.service
+
+[Service]
+Type=notify
+WatchdogSec=10
+Restart=on-failure
+RestartPreventExitStatus=21 22
+User=dspunit
+RuntimeDirectory=ctld
+ExecStart=/usr/local/bin/ctld
+
+[Install]
+WantedBy=multi-user.target

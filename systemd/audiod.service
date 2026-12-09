@@ -1,0 +1,21 @@
+[Unit]
+Description=audiod: UMC202HD I/O daemon
+BindsTo=dev-umc202hd.device
+After=dev-umc202hd.device
+Wants=rt-tune.service
+After=rt-tune.service
+
+[Service]
+Type=notify
+TimeoutStartSec=15s
+WatchdogSec=10
+Restart=on-failure
+RestartPreventExitStatus=20 21 22
+User=dspunit
+SupplementaryGroups=audio
+LimitRTPRIO=80
+LimitMEMLOCK=infinity
+ExecStart=/usr/local/bin/audiod --device hw:CARD=U192k
+
+[Install]
+WantedBy=dev-umc202hd.device

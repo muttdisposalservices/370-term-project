@@ -8,28 +8,134 @@ History only. Nothing here needs action.
 - **C1-C7** were decided. Their original text is kept below. The decisions are restated
   as plan entries in [plan.md](plan.md), and the hardware checks they leave behind are
   tracked in [issues.md](issues.md).
-- **C8** was decided and implemented on 2026-10-29. Aaron's review of it is tracked in
-  issues.md.
+- **C8** was decided and implemented on 2026-10-29. Aaron's ctld-side review closed
+  2026-11-28; see the C8 entry below.
 - **C9** was decided and implemented on 2026-10-29. Only Hazel's daemons use the ring, so
   nothing is left in issues.md.
-- **C10** was decided and implemented on 2026-10-29. Aaron's review of it is tracked in
-  issues.md.
+- **C10** was decided and implemented on 2026-10-29. Aaron's ctld-side review closed
+  2026-11-28; see the C10 entry below.
 - **C11** was decided on 2026-10-29. The decision is restated as a plan entry in
-  [plan.md](plan.md), and Aaron's ctld-side review is tracked in issues.md.
+  [plan.md](plan.md); Aaron's ctld-side review closed 2026-11-28, see the C11 entry
+  below.
 - **C12** was decided and implemented on 2026-10-29. It also decided F8, which is restated
   in plan.md. Aaron's ctld-side review is tracked in issues.md.
 - **Hazel's stale-text items** (issues.md §7) were fixed on 2026-10-29. Aaron's stale-text
   items are still tracked in issues.md.
 - **The audiod and systemd items** (C13-C16, F1, F2, F9-F11 and D2) were decided on
-  2026-10-29. C15, F2 and D2 are fully closed. The rest are restated in plan.md, and
-  Aaron's remaining checks are tracked in issues.md. analyzerd's F10 codes followed the
-  same day.
+  2026-10-29, restated in plan.md. C15, F2 and D2 are fully closed. Aaron's hardware
+  checks for C16, F1 and F11 (the rt-tune.sh fix) were resolved on hardware on
+  2026-10-29/30 and are also fully closed; the unplug check in C13 and C14's pop check
+  are still tracked in issues.md. analyzerd's F10 codes followed the same day.
 - **F5** was decided and implemented on 2026-10-29. It's restated in plan.md. The `-lm`
-  note it leaves for Aaron is tracked under issues.md F4.
+  note it leaves for Aaron (F4) was resolved the same day; fully closed.
 - **F6** was decided on 2026-10-29. It's restated in plan.md and is fully closed.
 - **F7** was closed on 2026-10-29: CLAUDE.md's Ownership section lists systemd under
   Hazel.
 - **D4** and the dsp-architecture.png re-export were fixed on 2026-10-29. Fully closed.
+- **H1, H3 and H4** (hardware checks split from F3) were resolved on hardware on
+  2026-10-29/30. H2 is still open, tracked in issues.md.
+- **F14** (RT throttling vs. the busy-polling RT thread) was resolved on hardware on
+  2026-10-29. Fully closed, with a reopen-if-the-soak-shows-it caveat.
+- **Aaron's OsOutline.md stale-text item** (issues.md §7) was fixed on 2026-10-29.
+- **F13** (unoptimised `-O0` builds) was resolved 2026-12-02: `-O2` added to `CFLAGS`
+  (Makefile), keeping `-g` and deliberately not adding `-ffast-math` (the biquads/limiter
+  depend on IEEE float behaviour). Verified on real Linux (WSL): `make`/`make all` build
+  cleanly, and `make test`, `make asan` and `make memcheck` all pass with no new
+  `-Werror` warnings from turning optimisation on.
+- **F9's user-creation half** was resolved 2026-12-02: `os/sysusers.d/dspunit.conf`
+  creates `dspunit` as a system user (`systemd-sysusers --dry-run` confirmed UID/GID 986,
+  under 1000), no login shell. `Makefile`'s `deploy` target prints the install step before
+  `daemon-reload`. F9's `[HW CHECK]` half (the `EPERM`/`CONFIG_RT_GROUP_SCHED` check) is
+  still open in issues.md.
+- **Two real Makefile bugs, found and fixed 2026-12-02** (not previously tracked as
+  issues, found by actually running `mingw32-make`/WSL `make` against the file):
+  - Bare `make` built the wrong thing: `-include`-ing the `.d` dependency files (needed
+    before the pattern rules) put a real target from a `.d` file ahead of `all:` in
+    parse order, silently hijacking GNU Make's default-goal selection. Fixed with
+    `.DEFAULT_GOAL := all`.
+  - `make all` would fail linking `ctld`: the `ifneq ($(strip $(CTLD_OWN)),)` guard only
+    checked that *some* `.c` file existed in `src/ctl/`, not that `main.c` did, so it
+    queued up a link with no `main()` as soon as `ctldproto.c`/`ctldstate.c` landed.
+    Fixed by checking `$(wildcard src/ctl/main.c)` (and the matching audiod/analyzerd
+    checks, for consistency) instead.
+- **F10 (ctld codes)** closed 2026-12-05: `ctld_exit.h` and `ctld.service` match the
+  shared scheme. See the F10 entry below.
+- **Pi bring-up, 2026-12-03** (summary of the dated notes formerly in `ShortPlan.md`):
+  - The `-O2`/Makefile fixes above were additionally confirmed on real hardware
+    (audioPiCS370, aarch64), not just WSL: `make`/`make audiod analyzerd` build cleanly
+    against the real `-lasound`/`-lsystemd`, and all 22 tests pass under
+    `TMPDIR=/var/tmp make test`.
+  - `audiod`'s RT thread confirmed via `ps -eLo pid,tid,psr,rtprio,cls,comm`: `psr 3`,
+    `rtprio 80`, class `FF`, matching `ProposedStructure.md` §2's self-pinning design
+    exactly; the non-RT/watchdog thread sits at `SCHED_OTHER` with no fixed affinity.
+  - Mechanism D (the crash-consistency storage log) confirmed twice on real disk: a
+    simulated torn write (`truncate -s -7`, correctly reported and recovered as a 73-byte
+    torn tail) and a genuine hard power pull (data survived intact, clean record
+    boundary, sequence continued with no gap). Caveat recorded in `ShortPlan.md`: `/tmp`
+    on this Pi is `tmpfs`, so any power-loss test needs the log on real disk (e.g.
+    `/var/tmp/...`) to mean anything.
+  - Both sensors (desk line input, mic) confirmed responding independently via
+    `storelog_dump.py`, with real level data. A `coh: nan` alongside a valid `delay` in
+    one record is flagged as a new, not-yet-investigated finding for Hazel in
+    `ShortPlan.md`.
+  - Mic phantom check partially confirmed: input 1 isolation measured directly (≈0V),
+    phantom's presence on input 2 confirmed functionally (mic responds correctly) rather
+    than by direct XLR pin voltage (no spare XLR cable on hand). The doc updates
+    (Components.md +48 V/power/Connections lines, TRS desk feed, ProposedStructure §7.1,
+    the phantom USB current under "VERIFY current draw") landed the same day. Only the
+    C17 gain re-measurement is still open.
+  - Card ID on this hardware: `U192k` (`hw:CARD=U192k`). audiod locked S32_LE / 96 kHz /
+    48-frame periods and created all four segments at 0600.
+  - **Evening: first systemd bring-up.** `dspunit` was installed via `systemd-sysusers`,
+    plus the udev rule and all four units. Then
+    `systemctl enable --now rt-tune audiod analyzerd ctld`.
+    - The udev → `dev-umc202hd.device` → `BindsTo=`/`WantedBy=` chain (C13) works: audiod
+      stayed inactive while the UMC202HD was unplugged and started by itself once the
+      card enumerated.
+    - rt-tune, analyzerd and ctld came up clean as `dspunit`. ctld attached to both
+      segments and published the default params with no manual step.
+    - `/dev/umc202hd` is never a device node. `ENV{SYSTEMD_ALIAS}` only names the device
+      unit, which is intended (no `SYMLINK+=`).
+    - `ctld.sock` (0600, `dspunit`) refused a connection from another login. The
+      ui-access decision is still open (ShortPlan).
+    - `/etc/sysusers.d/` doesn't exist on this Pi OS Lite image, so the printed
+      `cp .../sysusers.d/*.conf /etc/sysusers.d/` step fails with `Not a directory`.
+      The `mkdir -p` fix described in the notes isn't in the Makefile at 35a02ae
+      (ShortPlan tracks it). *Later: landed in 5dcd069; see the bullet below.*
+    - audiod exited 12 (stall) instead of 0 on two `BindsTo=`-driven stops right after
+      plug-in. Waiting on the journal (ShortPlan tracks it). *Later: resolved 2026-12-05;
+      see "audiod exit 12".*
+  - Tips: run hand-started daemons in `tmux`, because a dropped SSH session kills a
+    foreground daemon.
+- **D1, D3 and Aaron's remaining stale-text items** (old issues.md §6 and part of §7:
+  the Schematic.svg text-overlap, rework.md's "works without the mic" wording,
+  CtldOutline.md §2, ProposedStructure.md:67, rework.md's `nrpacks` wording, and the
+  Makefile/VERIFY.md/rt-tune.sh "issues.md C2/C6/C7" references) were rechecked
+  2026-12-02 and found **already fixed** in the current files -- by edits made at some
+  point after the 2026-10-28 recheck that never got reflected back into issues.md. No new
+  edit was needed; issues.md itself was the only thing out of date.
+- **Bypass in the status block** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. The Pi check and the METERS field are Aaron's, tracked in
+  ShortPlan. See the entry below.
+- **EQ gains across restarts** (ShortPlan, Hazel) was implemented on 2026-12-05 and
+  passes on the lab box. See the entry below.
+- **audiod exit 12** (the stop-drain stall) was resolved on 2026-12-05. See the entry
+  below.
+- **The deploy `mkdir -p /etc/sysusers.d` fix** (ShortPlan, Aaron) landed in 5dcd069
+  (2026-12-05), after the 35a02ae check that flagged it. HEAD's `deploy` recipe prints
+  `sudo mkdir -p /etc/sysusers.d ...` before the `cp`. Closed 2026-12-06; no action
+  left.
+- **plan.md C11 recheck (2026-12-06):** every "still to do" and "outstanding" bullet was
+  already done in the code, and plan.md now says so:
+  - audiod's gate wiring, rejected-block counters and `mute_state`/`mute_reason`
+    (`src/audio/main.c`);
+  - `param_valid()`;
+  - analyzerd's reattach-and-republish on `-ESTALE` (see "EQ gains across restarts");
+  - `SELFCHECK_MS` (final at 250 ms, `src/common/mutegate.h`);
+  - Aaron's C11 ctld review (closed 2026-11-28, above).
+- **ui** (ShortPlan, Hazel) was implemented on 2026-12-06 and passes on the lab box. The
+  Pi run waits on the ctld.sock decision; the unit, port and deploy step are Aaron's
+  (ShortPlan). See the entry below.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.
@@ -268,6 +374,11 @@ payload size, so the coeff block and the ctld param block share it). Tested in
 
 ProposedStructure.md §3 (IPC, analyzerd → audiod) updated to match.
 
+**ctld-side review: CONFIRMED (2026-11-28).** No blocker: ctld has no shm/tbuf code
+yet, but `-EAGAIN` (retry attach) and `-ESTALE` (reattach + republish) are both fine
+for a non-RT event loop, `ctld_state_current()` already always republishes full state,
+and the param block's fixed 24 B `slot_size` satisfies tbuf trivially.
+
 ## C9. Decided and implemented (2026-10-29)
 
 **Original text (issues.md §1):** Ring overwrite detection is unspecified. (audiod writes
@@ -342,6 +453,15 @@ re-check is removed.
 
 ProposedStructure.md §3 (IPC, audiod → ctld) and Terminology.md (seqlock) updated to match.
 
+**ctld-side review: CONFIRMED (2026-11-28).** No blocker: the reader contract
+(`-EAGAIN` skip, `-ESTALE` reset+reread, persistent failure/stalled heartbeat = audiod
+down) is fine for ctld's eventual non-RT event loop, and the `status_block` payload's
+fields/units/windowing/counters all check out. `ctld_proto_fmt_meters`
+(`src/ctl/ctldproto.c`) already formats the full block, including `mute_state`/
+`mute_reason`, so `GET_METERS` is soakcheck-ready once the socket loop exists. The
+linear-to-dB conversion itself isn't implemented anywhere yet; that's deferred to
+whichever ctld code ends up owning display formatting, not a blocker here.
+
 ## C11. Decided (2026-10-29). See plan.md
 
 **Original text (issues.md §1):** Startup defaults are undefined. Nothing says how audiod
@@ -372,6 +492,38 @@ response. So a fresh slot can never be used as a default.
   re-arms the gate, and analyzerd's restores the last accepted coefficients.
 
 ProposedStructure.md §3 (IPC) and §5 updated to match. Work items are in plan.md C11.
+
+**Param-block layout: DECIDED and implemented (2026-10-29).** C11's shared tests
+require that a zeroed block is rejected. A zeroed coeff block fails audiod's
+validation because of its all-zero numerators (`src/common/biquad.c`); a zeroed
+**param** block had nothing like that (0 dBFS is a valid, full-scale ceiling, and
+bypass 0 is a valid state), so the layout needed a field that a zeroed slot can't
+satisfy.
+- `struct param_block` (`src/common/param.{h,c}`, tested in `tests/test_param.c`):
+  `magic`, `version`, `bypass` (0/1), an explicit `_reserved` pad (keeps
+  `ceiling_dbfs` 8-byte aligned with no compiler-inserted padding), `ceiling_dbfs`.
+  24 B, size-asserted, no implicit padding -- same style as `struct status_block`.
+- `param_valid()` checks `magic == PARAM_MAGIC && version == PARAM_VERSION` *before*
+  the field-level checks (bypass in {0,1}, `limiter_ceiling_valid`), so a zeroed
+  `tbuf` slot (`magic == 0`) is rejected regardless of what the other fields happen
+  to contain.
+- Only carries `bypass` + `ceiling_dbfs`, not a preset id: presets are ctld's own
+  concept and resolve to these concrete values before publishing, so audiod never
+  needs to know which preset was active.
+- `param_default()` gives audiod's compiled-in default (bypass off, -6 dBFS), same
+  role as `eq_flat()` for the coeff block.
+- Calling `param_valid()` on receipt is audiod's job (plan.md C11); ctld's own
+  publisher just needs to fill every field, including magic/version, on every
+  publish -- starting from `param_default()` and overwriting `bypass`/`ceiling_dbfs`
+  gives that for free.
+
+**ctld-side review: CONFIRMED (2026-11-28).** No conflict on any of the three points:
+ctld's full-state republish on `-ESTALE` is trivial once it has a producer loop,
+since `ctld_state_current()` (`src/ctl/ctldstate.c`) always rebuilds the complete
+param block rather than a delta; audiod staying muted while ctld is down needs no
+ctld-side action; and `ctld_proto_fmt_meters` (`src/ctl/ctldproto.c`) already formats
+`mute_state`/`mute_reason` into the `METERS` reply. `CtldOutline.md` §3 and §9 now
+state all three.
 
 ## C12. Decided and implemented (2026-10-29)
 
@@ -440,8 +592,15 @@ restarts.
 - **Unit ordering (F8):** analyzerd.service and ctld.service get `After=` and
   `Wants=audiod.service`, never `BindsTo=`/`Requires=`. Restated in plan.md.
 
-ProposedStructure.md §3 (IPC) and §5 updated to match. CtldOutline.md §9 is Aaron's and
-still says "corrupt shm → exit"; that is tracked in issues.md.
+ProposedStructure.md §3 (IPC) and §5 updated to match.
+
+**ctld-side review: CONFIRMED (2026-11-28).** No conflict in the attach-only contract
+(never create, retry `shm_seg_attach` with `READY=1`/`WATCHDOG=1`, reattach via
+`shm_seg_replaced` after `SHM_STALL_MS`). `CtldOutline.md` §9 is fixed: it no longer
+lists "corrupt shm" as unrecoverable, and no longer claims ctld checks magic/version on
+restart (that's audiod's job) -- it now describes the actual attach/retry/replace
+contract. Whether ctld gets its own `-EACCES`/`-EPERM` config-error exit code (like
+analyzerd's 21) is left to F10, still open; not decided here.
 
 ## audiod and systemd items (C13-C16, F1, F2, F9-F11, D2). Decided (2026-10-29). See plan.md
 
@@ -493,6 +652,23 @@ Whether the UMC202HD pops when its OUT stream stops still needs a check on the h
 The pop check remains in issues.md. If it pops, the fallback is free-running silence fill
 (plan.md C14).
 
+**Hardware check: RESOLVED (2026-11-28).** Tested on `audioPiCS370`, card `hw:2,0`:
+`aplay -D hw:2,0 -f S32_LE -r 96000 -c2 -t raw /dev/zero` (matches this hardware's
+confirmed negotiated format), monitored on the UMC202HD's front headphone jack, with
+`dmesg -w` running throughout.
+- **Clean stop (Ctrl-C):** `aplay` printed `Playing raw data '/dev/zero' : Signed 32
+  bit Little Endian, Rate 96000 Hz, Stereo`, then on Ctrl-C: `Aborted by signal
+  Interrupt...`, exit code 0 (a self-caught, clean shutdown). `dmesg -w` printed
+  nothing. Audible: a constant, low-level background noise is present continuously --
+  before, during and after `aplay` runs -- completely unaffected by the stop. No pop,
+  click or transient at the moment of Ctrl-C.
+- **Abrupt stop (`kill -9`):** confirmed `aplay` running via `pgrep aplay`, then
+  `kill -9 <pid>`. Its terminal went silent with no exit message (expected --
+  SIGKILL can't be caught). `dmesg -w` printed nothing. Audible: same result -- no
+  change at all, same constant background noise straight through the kill.
+- **Conclusion:** the UMC202HD does not pop under either a clean or an abrupt OUT
+  stream stop. Hazel's free-running silence-fill fallback (plan.md C14) is not needed.
+
 ### C15 (issues.md §2)
 **Original text:** Sample-rate negotiation has no failure rule. The rate is "negotiated …
 target 96 kHz" (:27, dsp:45). If hw_params returns a different rate, every constant
@@ -516,7 +692,13 @@ hw_params negotiated.
 - the switch made once per period, outside the per-sample loop;
 - pure conversion functions with unit tests in src/common/.
 
-The format check remains in issues.md.
+**Format check: RESOLVED (2026-10-30), real evidence attached.** `S32_LE` (24 significant
+bits), both directions. `cat /proc/asound/card2/stream0`: playback Altset 1 = `S32_LE`/24
+bits (implicit feedback, synced off the capture endpoint), Altset 2 = `S16_LE`/16 bits
+(fallback, explicit feedback, not needed); capture Altset 1 = `S32_LE`/24 bits only, no
+fallback. `S24_3LE` isn't offered by this hardware at all. Confirmed live via
+`arecord`/`aplay -f S32_LE -r 96000 --dump-hw-params`: both open and run successfully at
+`Signed 32 bit Little Endian, Rate 96000 Hz, Stereo`. Fully closed.
 
 ### F1 (issues.md §2)
 **Original text:** Polling with no syscall (mechanism B) is probably not true on arm64.
@@ -528,8 +710,16 @@ ioctl, which takes the PCM stream lock that the xHCI IRQ thread also takes. Chec
 
 **Decision:** write the loop so it doesn't depend on the answer: a time-gated poll that
 spins on vDSO `clock_gettime` and calls `snd_pcm_avail_update()` only near the predicted
-boundary. The strace check remains in issues.md, now only to tune the margin and the
-rationale wording.
+boundary.
+
+**strace check: RESOLVED (2026-10-30), real evidence attached.** Yes, confirmed. `strace -c
+-f arecord -M -D hw:2,0 -r 96000 -c 2 -f S32_LE -d 5 /dev/null`: 356 `ioctl` calls over 5s,
+0 errors. Named trace (`strace -f -e trace=ioctl ...`) confirms it's repeated
+`SNDRV_PCM_IOCTL_SYNC_PTR` calls (16+ in the first 1s alone) after setup
+(`HW_REFINE`/`HW_PARAMS`/`SW_PARAMS`/`PREPARE`/`START`). arm64 does take the real ioctl
+fallback, not pure mmap status-page reads. C1's "no syscall per check" wording
+(ProposedStructure.md §2, rework.md's B entry) was corrected to reflect a real but
+poll-gated ioctl cost. Fully closed.
 
 ### F2 (issues.md §2)
 **Original text:** `READY=1` timing is undefined. Before or after both streams are locked?
@@ -566,16 +756,39 @@ unlink).
 (`-EACCES`/`-EPERM` from `shm_seg_attach`), with `RestartPreventExitStatus=21`
 (plan.md F10 (analyzerd), ProposedStructure.md §5). Every other runtime condition is
 handled in-process. Code 21 narrows C12's "never exit over shm state" above: a
-permission error is config, not state. ctld's codes remain in issues.md.
+permission error is config, not state.
 
-### F11 (issues.md §4, Hazel's part)
-**Original text:** Writing `systemd/rt-tune.service` itself, and whether audiod uses
+**Decided and implemented (ctld, 2026-12-05):** `src/ctl/ctld_exit.h`: 0 clean stop, 1
+internal, 21 shm permission (`-EACCES`/`-EPERM`), 22 control socket can't be
+created/bound/listened on. `systemd/ctld.service` has the matching
+`RestartPreventExitStatus=21 22`. Docs and code agree, so it closed without a separate
+sign-off.
+
+### F11 (issues.md §4)
+**Original text (written when systemd/ was Hazel's; ownership moved to Aaron on
+2026-10-30, F15):** Writing `systemd/rt-tune.service` itself, and whether audiod uses
 `Requires=` or `Wants=` on it.
 
 **Decision:** a oneshot with `RemainAfterExit=yes` and `Conflicts=irqbalance.service`.
 audiod uses `Wants=` during bring-up, so a spurious rt-tune failure costs jitter, not all
-audio, and moves to `Requires=` once Aaron's rt-tune.sh fix lands. The switch is
-plan.md F11's Outstanding item; the script fix remains in issues.md.
+audio, and moves to `Requires=` once the rt-tune.sh fix lands. The switch is
+plan.md F11's Outstanding item.
+
+**The rt-tune.sh fix (os/, Aaron's throughout): RESOLVED (2026-10-29), real evidence
+attached.** Confirmed exactly as predicted: the RP1 controller's IRQ is named
+`xhci-hcd:usb1`/`xhci-hcd:usb3` on the real Pi 5 (hyphen, not underscore) -- real
+`/proc/interrupts` paste on hardware. The original `/xhci_hcd/` awk pattern in
+`os/rt-tune.sh` never matched, so it `die`d every run. Fixed: pattern changed to
+`/xhci[-_]hcd/` (matches both spellings, robust to either naming on future kernels).
+Re-run on hardware, confirmed it now finds both IRQs and sets their affinity to `0-1`
+(`cat /proc/irq/130/smp_affinity_list` and `/135/` both read `0-1`). Also confirmed
+idempotent (two consecutive runs, identical output). Full evidence and the "other IRQs
+can't be affinitized" follow-on gap (per-CPU timers/dormant display hardware, not a bug)
+are in `os/VERIFY.md`. This unblocks the `Requires=` switch above: rt-tune.sh no longer
+fails on this. Separately, the script runs `systemctl disable --now irqbalance` from
+inside a boot oneshot; masking irqbalance once at deploy, plus
+`Conflicts=irqbalance.service` in the unit, avoids changing unit state during boot. Fully
+closed.
 
 ### D2 (issues.md §6)
 **Original text:** The watchdog doesn't cover exit codes. ProposedStructure.md:103 says
@@ -600,7 +813,16 @@ FFTW explicitly, given the "intelligence in analysis/ is ours" boundary.
   valgrind.
 - It's in `src/common/fft.{h,c}` with tests in `tests/test_fft.c`. It isn't in
   `analysis/` because of F4.
-- It leaves one Makefile item for Aaron: `LDLIBS_CTLD` needs `-lm` (issues.md F4).
+- It leaves one Makefile item for Aaron, tracked as F4: `LDLIBS_CTLD` needs `-lm`.
+
+**F4: RESOLVED (2026-10-29).** `TESTABLE_SRCS` now filters out `analysis/main.c`;
+`LDLIBS_CTLD` now includes `-lm`. Verified: `make test`/`make asan` pass clean, and a
+scratch `analysis/main.c`+`analysis/dummy.c` pair confirmed `main.c` is excluded from
+every test binary while other analysis files still link and test. Since then, two more
+src/common objects need libm (2026-10-29, checked with `nm -u`): `pcmfmt.o` (`lrint`) and
+`limiter.o` (`pow`, `expm1`). A static archive wouldn't help ctld if it calls
+`limiter_ceiling_valid` for param validation, since that pulls in all of `limiter.o`;
+adding `-lm` is the simpler fix. Fully closed.
 
 ## F6. Decided (2026-10-29). See plan.md
 
@@ -626,6 +848,15 @@ there.
 The "not yet in CLAUDE.md" notes in issues.md's legend and plan.md's intro are removed.
 Fully closed.
 
+## F15. Closed (2026-10-30)
+
+**Original text:** systemd/ was Hazel's (F7, 2026-10-28). Ownership moved to Aaron on
+2026-10-30.
+
+**Fix:** CLAUDE.md's Ownership section now lists "systemd: system controls" under Aaron.
+issues.md's legend and plan.md's intro and per-entry Owner tags (F8, C13, F2, F9, F10
+audiod/analyzerd, F11, F6) updated to match. Fully closed.
+
 ## Stale text (Hazel's items). Fixed (2026-10-29)
 
 **Original text (issues.md §7):**
@@ -636,12 +867,14 @@ Fully closed.
   snd-usb-audio's minimum period (`snd_pcm_hw_params_get_period_size_min`).
 
 **Fixes:**
-- Terminology.md:31 now names only the seqlock as unclear, pointing at issues.md C10.
+- Terminology.md:32 now names only the seqlock as unclear; since Aaron's C10 ctld-side
+  review closed 2026-11-28, that pointer now reads resolved_issues.md C10.
 - ProposedStructure.md's data-flow table (audiod RT loop row, now :203) verifies against
   `snd_pcm_hw_params_get_period_size_min` (issues.md H1) instead of `nrpacks`.
 - The C9 comment references in `src/common/ring.h` and `tests/test_ring.c` now point at
-  resolved_issues.md, since C9 left issues.md. The `issues.md C8` references stay while
-  Aaron's C8 review is open.
+  resolved_issues.md, since C9 left issues.md. The `issues.md C8` references were swapped
+  to `resolved_issues.md C8` the same way on 2026-11-28, once Aaron's C8 review closed
+  (see the C8 entry above).
 
 ## D4 and the dsp-architecture refresh. Fixed (2026-10-29)
 
@@ -698,3 +931,227 @@ still showed the custom PCM1808/PCM5102A board.
    Every other doc and the rest of the SVG (dsp:45, 59, 252) target 96 kHz.
 4. **There is no §7.4.** dsp:284 cites "§7.4" for the mono-on-L+R decision, but
    ProposedStructure.md §7 has only items 1-3. The decision is §7.3.
+
+## H1, H3 and H4 (issues.md §2/§4; split from F3). Resolved on hardware, 2026-10-29/30
+
+H2 (the DAC->ADC loopback latency measurement) is still open, tracked in issues.md.
+
+### H1 (issues.md §2)
+**RESOLVED (2026-10-30), real evidence attached.** Is a 48-frame period accepted? Yes,
+both directions. Forced `--period-size=48` at 96 kHz/S32_LE on `hw:2,0`, then read the
+live committed params: `/proc/asound/card2/pcm0c/sub0/hw_params` and `pcm0p/sub0/hw_params`
+both show `rate: 96000 (96000/1)`, `period_size: 48`. No 96-frame fallback needed.
+
+### H3 (issues.md §2)
+**RESOLVED (2026-10-30), real evidence attached.** How long should capture run before
+playback starts? ~0 ms. Swept delay (0, 0.01, 0.05, 0.1, 0.2, 0.5, 1s) between `arecord`
+start and `aplay` start on `hw:2,0` at 96 kHz/S32_LE, 6 runs total (including delay=0 every
+time). Zero `underrun!!!` at any delay, all 6 runs. No deliberate settle wait needed in
+C4's coupled start, just capture-then-playback ordering.
+
+### H4 (issues.md §4)
+**RESOLVED (2026-10-29), real evidence attached.** Do RP1's PCIe-MSI IRQs accept an
+affinity change? Yes, confirmed for the xHCI IRQs specifically: real `/proc/interrupts`
+paste showed irq 130/135 (`xhci-hcd:usb1`/`usb3`) hitting CPU0 only before tuning; after
+`rt-tune.sh`, `cat /proc/irq/130/smp_affinity_list` and `/135/` both read `0-1`. No
+fallback needed for these. A fixed subset of *other* IRQs (per-CPU timers/pmu, plus
+dormant i2c/display hardware) can't be affinitized, but that's expected (kernel property /
+zero-count dormant hardware), tracked separately in `os/VERIFY.md`'s "Known gaps," not a
+RP1-PCIe-MSI-wide limitation.
+
+## F14. RT throttling vs. a busy-polling RT thread. Resolved on hardware, 2026-10-29
+
+**RESOLVED (2026-10-29), real evidence attached.**
+- audiod's RT thread spins at SCHED_FIFO 80 on core 3 and never sleeps (C1, F1).
+  `kernel.sched_rt_runtime_us` caps RT tasks at 95% of each second by default
+  (950000/1000000 µs); the worry was the thread getting held off up to ~50 ms once a
+  second -- a guaranteed xrun -- and that `cyclictest` sleeps between samples, so it can't
+  see this.
+- Checked on the real Pi 5: `uname -r` is `6.18.50+rpt-rpi-v8-rt`, `sched_rt_runtime_us` is
+  still the unmodified default `950000`.
+- `os/rt-busycheck.c` (new, standalone, same pattern as rt-tune.sh -- not built by the
+  Makefile) busy-spins on `CLOCK_MONOTONIC` with no syscalls in the hot path (unlike
+  cyclictest), and logs any gap between consecutive reads over 100 µs; it also installs a
+  SIGINT handler so an early stop still prints the summary instead of losing it.
+- Run as `sudo chrt -f 80 taskset -c 3 ./rt-busycheck 180`. Confirmed mid-run via
+  `ps -o pid,psr,rtprio,cls,comm` that it actually held `PSR=3 RTPRIO=80 CLS=FF`, so this
+  wasn't silently running under weaker conditions than claimed.
+- Result, two runs: **0 gaps over 100 µs** with the core otherwise idle (180 s, ~4.69
+  billion samples), and again with cores 0-2 saturated by independent busy loops for the
+  same 180 s (~4.50 billion samples) to simulate real contention elsewhere on the box.
+  Because `CLOCK_MONOTONIC` keeps advancing regardless of which task is scheduled, any
+  forced de-scheduling of this thread -- RT throttle, fair-server, anything -- would show
+  up directly as a gap on the next sample once it resumes. None did, under either
+  condition.
+- Conclusion: on this kernel, with core 3 isolated for audiod's RT thread alone
+  (`isolcpus=3`, and rt-tune.sh moves every other IRQ off it), RT throttling does not
+  stall the loop in practice at the default `sched_rt_runtime_us`. No os/ sysctl change
+  and no loop-side yield are needed.
+- Caveat: this is 180 s, not the 48-hour soak (CLAUDE.md's test of last resort). If the
+  soak ever shows xruns correlated with throttling, re-open this with that evidence.
+
+## Stale text (Aaron's item): OsOutline.md. Fixed (2026-10-29)
+
+**Original text (issues.md §7):** OsOutline.md §4/§5 had stale rt-tune.sh claims. §4 said
+rt-tune.sh "pins the UMC202HD's xHCI IRQ(s) to core 3" (backwards -- it moves them to
+cores 0-1, never core 3) and §5 stated a fictional `IRQ_THREAD_PRIO=85` contract against
+audiod's unit priority (the real script sets no IRQ thread priority at all; hardirqs
+preempt `SCHED_FIFO` regardless of any priority number, per C6).
+
+**Fix:** both corrected to match the real script and `os/VERIFY.md`'s confirmed hardware
+behavior. Fully closed.
+
+## Bypass in the status block. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "Bypass: add a bypass field to `status_block`;
+analyzerd freezes the solver while it's on."
+
+**Problem.** audiod already honoured bypass from ctld's param block, but nothing
+downstream could see it. analyzerd kept running its Source copy through the EQ that audiod
+was no longer applying, so H(f) measured the wrong thing and the solver could move the
+gains.
+
+**Implemented:**
+- `struct status_block` gains `uint32_t bypass` and `uint32_t reserved`, so it goes from
+  80 B to 88 B with no padding. audiod sets `bypass` in `setup_dsp` and `poll_param`.
+  An old 80 B segment is replaced by `shm_seg_create` (wrong size), and an old reader gets
+  -EPROTO from `seqlock_reader_attach`.
+- analyzerd attaches `/dspunit-status` read-only beside the coeff block, and drops it on
+  every audiod-restart path (`audiod_new`, `detach`, and -ESTALE from `seqlock_read`).
+- While `bypass` is set, the Source copy skips `eq_source()` and `solve()` returns early.
+  `solve()` also returns early until the status block has been read once.
+- Each change of `bypass` calls `reset_window()` and `reset_transfer()` and drops the
+  next `AZ_BYPASS_SETTLE_HOPS` (2) hops. The ring trails the status read by up to about
+  one hop. The solver then waits out its 64-update warm-up.
+- A reattach doesn't reset anything unless `bypass` then reads differently.
+  Before the first read, the Source copy runs through `eq_cur`, which is flat after an
+  audiod start; that matches audiod in either bypass state.
+- The STATUS line shows `EQ frozen (bypass)`.
+- Docs: ProposedStructure.md §3 (field list, analyzerd as a reader) and §4 (*Bypass*).
+
+**Evidence (lab box):** `make`, `make test` and `make asan` pass (23 test binaries).
+`test_status` checks the 88 B size, the `bypass`/`reserved` offsets (80, 84) and that a
+zeroed block reads `bypass == 0`.
+
+**Still open (Aaron, ShortPlan):** the Pi check under systemd and the METERS field.
+
+## EQ gains across restarts. Implemented (2026-12-05)
+
+**Original text (ShortPlan.md, Hazel):** "EQ gains across restarts: persist them in the
+state dir, so a restarted analyzerd doesn't re-converge from flat."
+
+**Implemented:**
+- New `analysis/eqstore.{h,c}`: a 164 B v1 file, `eq_gains`. It holds `"DSEQ"`, a u16
+  version, a u16 band count, 19 little-endian f64 gains, and a CRC-32 (`storelog_crc32`).
+  - `eqstore_save` writes `eq_gains.tmp`, fdatasyncs it, renames it over `eq_gains` and
+    fsyncs the directory. It uses `O_NOFOLLOW` and goto-cleanup, and removes the temp
+    file on failure.
+  - `eqstore_load` rejects a wrong size, magic, version, band count or CRC, and any gain
+    that is non-finite or outside [-12, +3] dB. The output is untouched on any failure.
+- analyzerd (`analysis/main.c`):
+  - At start, `eq_restore()` loads the file and also runs it through `eqd_solve`. A gain
+    set the design refuses would leave `need_publish` stuck and block `solve()` for good.
+  - Any failure logs and starts flat. A good file becomes `eq_db`, and the existing
+    `coeff_attach` republish sends it to audiod.
+  - `solve()` marks the gains dirty after a successful publish. A republish of the same
+    gains doesn't. Dirty gains are saved at most once every 60 s (`AZ_SAVE_NS`), and again
+    on SIGTERM/SIGINT. Save errors are counted, logged with a rate limit, and never fatal.
+- Docs: ProposedStructure.md §4 (*Across restarts*).
+
+**Evidence (lab box):**
+- `make`, `make test`, `make asan` and `make memcheck` pass (24 test binaries).
+- `test_eqstore` covers: the round trip (bit-exact, -0.0 included); a single flipped bit
+  at every byte; each header field under a valid CRC; NaN, ±Inf and ±0.01 dB past each
+  cap; a truncated, overlong or empty file; a missing file or directory; a stale `.tmp`;
+  a failed save that leaves the old file intact (`.tmp` as a directory gives -EISDIR);
+  `O_NOFOLLOW` on both paths; and no leaked fds.
+- `analyzerd --log-dir` by hand: with no file it logs "no saved EQ gains: starting flat";
+  with a valid file written by a script, "EQ gains restored"; with one byte corrupted,
+  "invalid file: starting flat". SIGTERM exits 0.
+
+**Not yet shown:** a restart on the Pi after convergence. The journal should show
+"restored", and audiod should get the same gains at the coeff attach.
+
+## audiod exit 12 (stop-drain stall). Resolved 2026-12-05
+
+**Closes:** ShortPlan's "audiod exit 12 evidence" blocker and Hazel's stall-cause
+question.
+
+**Evidence (audioPiCS370):**
+- `ps -eLo pid,tid,psr,rtprio,cls,comm`: RT thread confirmed `psr 3`, `rtprio 80`, `FF`.
+  Also closes F9's EPERM check.
+- `journalctl -u audiod -o short-monotonic`:
+  ```
+  [287.388125] systemd: Stopping audiod.service...
+  [287.388777] audiod: Terminated: stopping
+  [287.479653] audiod: RT thread stalled: heartbeat 175477 unchanged for 101 ms
+  [287.481114] systemd: Main process exited, code=exited, status=12/n/a
+  [287.481588] systemd: Consumed 1min 27.919s CPU time
+  ```
+  "stopping" logs first; the heartbeat freezes 91 ms later, mid-stop. CPU time
+  (87.9s over an 88.6s lifetime) shows ~100% of one core the whole run.
+- Startup (this run and the `BindsTo=` restart 3.6s later) logs clean and fast,
+  no stall either time.
+
+**Conclusion:** the stall only occurs during the stop drain, never at startup.
+Confirms Hazel's first hypothesis -- `run_period`'s capture-ready spin has no
+deadline -- not the slow-first-lock theory.
+
+**Separately ruled out:** ShortPlan's "Supply load exceeded" power hypotheses.
+`vcgencmd get_throttled` = `0x0`, `max_current` = 5000, no undervolt/over-current
+dmesg lines, `pmic_read_adc` nominal unplugged and plugged. One `xhci-hcd` buffer
+overrun burst on ep4 at UMC202HD enumeration, never repeated -- unrelated to
+power, no fix needed.
+
+## ui. Implemented (2026-12-06)
+
+**Original text (ShortPlan.md, Hazel):** "`ui/`: treat an unchanged METERS `heartbeat` as
+'audiod down', since the segments outlive audiod. Blocked on the ctld.sock decision."
+
+**Problem.** ui/ was empty. After an audiod kill -9 or an unplug, ctld keeps serving
+`GET_METERS` from the frozen status block, so a reply that parses fine says nothing about
+audiod.
+
+**Implemented** (Python 3.9-compatible, stdlib only):
+- `ui/liveness.py`: pure, with no I/O. A heartbeat frozen for `DOWN_S` = 0.5 s gives one
+  DOWN; the next change gives BACK; a value that goes backwards gives RESTARTED.
+  - Why 0.5 s: audiod exits itself after `STALL_MS` = 100 ms, and ui polls every 50 ms,
+    so this is 5×`STALL_MS` and 10 polls.
+  - `ERR 4` and a lost ctld connection reset the baseline, so neither gives a false BACK
+    or RESTARTED.
+- `ui/ctld_client.py`: the parsers, plus one asyncio connection serialised by a lock.
+  METERS with 9 or 10 fields is accepted (the 10th is Aaron's pending `bypass`).
+- `ui/ws.py`: a minimal RFC 6455 server side. Client frames must be masked; it rejects
+  fragmentation and frames over 1 KiB.
+- `ui/server.py`:
+  - listens on port 8080; serves `GET /` and `/ws` (up to 8 clients); an Origin that
+    doesn't match Host gets 403;
+  - polls `GET_METERS` at 20 Hz, and `GET_PRESET`/`LIST_PRESETS` at 1 Hz;
+  - forwards `SET_BYPASS`/`SET_PRESET`/`SET_CEILING`, checking only their shape;
+  - logs liveness changes in analyzerd's wording;
+  - supervision: READY=1, WATCHDOG=1 every 5 s from the poll loop, and the procstat-style
+    heartbeat line at 30 s, then every 10 min;
+  - exit codes: 0 stop, 1 internal, 2 args/page, 3 can't listen.
+- `ui/static/index.html`: meters, a status banner, and the controls. It makes no
+  external fetches.
+- Docs: ProposedStructure.md §3 (ui row), §5 (ui's outage view, heartbeat line), §6,
+  Verification; Terminology.md (ui).
+
+**Evidence (lab box):**
+- `python3 -m unittest discover -s ui/tests`: 31 tests pass. They cover liveness, the
+  parsers, the RFC 6455 §1.3 accept key, frame lengths 0-65536, and the rejected frames.
+- `make`, `make test` and `make asan` pass (no C changed).
+- End to end: a real `ctld --socket` and a scratch fake audiod that writes
+  `/dspunit-status`:
+  - no audiod: `no_status`;
+  - fake running: `up`, with meters;
+  - `kill -9`: `down` about 0.6 s after the kill, logged as
+    `audiod down: status heartbeat 1530 unchanged for 500 ms`;
+  - restart: `audiod restarted: heartbeat 1530 -> 73` and `audiod back after 1000 ms`;
+  - `SET_BYPASS 1` returned OK; a bad preset got `ERR 2 no such preset`; a string ceiling
+    was refused by ui;
+  - HTTP: 200, 404, 405, and 403 for a foreign Origin;
+  - ctld kill and restart: `ctld_down`, then it reconnected;
+  - SIGTERM: exit 0.
+
+**Not yet shown:** a run on the Pi as `dspunit`, and a ui.service unit (Aaron).

@@ -24,6 +24,12 @@
 #define SHM_PARAM_NAME  "/dspunit-param"
 #define SHM_STATUS_NAME "/dspunit-status"
 
+/* Ring shape (ProposedStructure.md §3): interleaved (Source, System)
+ * float32 frames, 2^17 long (~1.37 s at 96 kHz). audiod and analyzerd must
+ * agree, so both take it from here. */
+#define SHM_RING_CAP_FRAMES (1u << 17)
+#define SHM_RING_FRAME_SIZE (2u * (uint32_t)sizeof(float))
+
 /* name is not copied: it must outlive the seg. */
 struct shm_seg {
     const char *name;

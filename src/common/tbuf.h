@@ -1,5 +1,5 @@
 /* Single-producer / single-consumer triple buffer in shared memory
- * (issues.md C8). Used for the analyzerd->audiod coeff block and the
+ * (resolved_issues.md C8). Used for the analyzerd->audiod coeff block and the
  * ctld->audiod param block.
  *
  * One atomic word, `state`, holds {gen:24 | fresh:1 | idx:2}. The producer

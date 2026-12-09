@@ -28,11 +28,11 @@ CROSS_CC     = $(CROSS_PREFIX)gcc
 # that actually has those libs; not set up/verified yet.
 
 CSTD       = -std=c17 -Wall -Wextra -Werror
-CFLAGS     = $(CSTD) -g -Isrc/common -MMD -MP
+CFLAGS     = $(CSTD) -g -O2 -Isrc/common -Isrc/ctl -MMD -MP
 ASAN_FLAGS = -fsanitize=address -fno-omit-frame-pointer
 
 LDLIBS_AUDIOD    = -lasound -lsystemd -lpthread -lm
-LDLIBS_CTLD      = -lsystemd -lpthread
+LDLIBS_CTLD      = -lsystemd -lpthread -lm
 LDLIBS_ANALYZERD = -lsystemd -lpthread -lm
 
 NATIVE_DIR = build/native
@@ -54,7 +54,8 @@ ANALYZERD_SRCS = $(ANALYZERD_OWN) $(COMMON_SRCS)
 
 # Testable logic only -- never a daemon's own main.c, so test binaries don't
 # fight over which main() wins.
-TESTABLE_SRCS = $(COMMON_SRCS) $(ANALYZERD_OWN)
+TESTABLE_SRCS = $(COMMON_SRCS) $(filter-out analysis/main.c,$(ANALYZERD_OWN)) \
+                 $(filter-out src/ctl/main.c,$(CTLD_OWN))
 TEST_SRCS     = $(wildcard tests/test_*.c)
 
 native_obj = $(patsubst %.c,$(NATIVE_DIR)/obj/%.o,$(1))
@@ -83,29 +84,33 @@ ALL_CROSS_DEPS  = $(AUDIOD_OBJS_CROSS:.o=.d) $(CTLD_OBJS_CROSS:.o=.d) \
 ALL_TARGETS   :=
 CROSS_TARGETS :=
 
-ifneq ($(strip $(AUDIOD_OWN)),)
+ifneq ($(wildcard src/audio/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/audiod
 CROSS_TARGETS += $(BIN_CROSS)/audiod
 else
-$(info skipping audiod: no sources in src/audio/ yet)
+$(info skipping audiod: src/audio/main.c doesn't exist yet)
 endif
 
-ifneq ($(strip $(CTLD_OWN)),)
+ifneq ($(wildcard src/ctl/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/ctld
 CROSS_TARGETS += $(BIN_CROSS)/ctld
 else
-$(info skipping ctld: no sources in src/ctl/ yet)
+$(info skipping ctld: src/ctl/main.c doesn't exist yet)
 endif
 
-ifneq ($(strip $(ANALYZERD_OWN)),)
+ifneq ($(wildcard analysis/main.c),)
 ALL_TARGETS   += $(BIN_NATIVE)/analyzerd
 CROSS_TARGETS += $(BIN_CROSS)/analyzerd
 else
-$(info skipping analyzerd: no sources in analysis/ yet)
+$(info skipping analyzerd: analysis/main.c doesn't exist yet)
 endif
 
 .PHONY: all test asan memcheck soakcheck deploy cross check-pi clean \
         audiod ctld analyzerd
+
+# -include above (needed so .d files are read before pattern rules below) would
+# otherwise hijack the default goal to whichever .o target a .d file names first.
+.DEFAULT_GOAL := all
 
 all: $(ALL_TARGETS)
 	@if [ -z "$(strip $(ALL_TARGETS))" ]; then echo "nothing to build yet"; fi
@@ -189,8 +194,8 @@ memcheck: $(TEST_BINS)
 		exit $$status; \
 	fi
 
-# --- 1-hour soak sanity (needs real daemons + a status-block reader; stub
-# until audiod/analyzerd exist) ---
+# --- 1-hour soak sanity (needs real daemons; reads status via ctld's
+# GET_METERS socket reply, not shm directly; stub until audiod/analyzerd/ctld exist) ---
 soakcheck: all
 	@if [ -z "$(strip $(ALL_TARGETS))" ]; then \
 		echo "nothing to soak yet"; \
@@ -239,11 +244,18 @@ deploy: check-pi cross
 	@echo ""
 	@echo "Copied to $(PI):$(DEPLOY_STAGING)/. Nothing on the Pi was restarted."
 	@echo "To install and activate, run on the Pi (or: ssh $(PI) '...'):"
+	@echo "  # /etc/sysusers.d/ doesn't exist by default on Raspberry Pi OS Lite --"
+	@echo "  # confirmed on real hardware (audioPiCS370, 2026-12-03); mkdir -p the rest too,"
+	@echo "  # it's a no-op where they already exist."
+	@echo "  sudo mkdir -p /etc/sysusers.d /etc/udev/rules.d /usr/local/bin /usr/local/sbin /etc/systemd/system"
 	@echo "  sudo install -m755 $(DEPLOY_STAGING)/os/rt-tune.sh /usr/local/sbin/rt-tune.sh"
 	@echo "  sudo cp $(DEPLOY_STAGING)/bin/* /usr/local/bin/"
 	@echo "  sudo cp $(DEPLOY_STAGING)/systemd/*.service /etc/systemd/system/"
+	@echo "  sudo cp $(DEPLOY_STAGING)/os/udev/rules.d/*.rules /etc/udev/rules.d/"
+	@echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
+	@echo "  sudo cp $(DEPLOY_STAGING)/os/sysusers.d/*.conf /etc/sysusers.d/"
+	@echo "  sudo systemd-sysusers"
 	@echo "  sudo systemctl daemon-reload"
-	@echo "  # TODO: rt-tune.service doesn't exist in systemd/ yet -- add it once it lands"
 	@echo "  sudo systemctl enable --now rt-tune.service audiod analyzerd ctld"
 	@echo ""
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/sshd_config.d/*.conf /etc/ssh/sshd_config.d/"
@@ -254,12 +266,16 @@ deploy: check-pi cross
 	@echo "  # lock out the only SSH path (see os/VERIFY.md)"
 	@echo "  # Only enable this after the RT kernel is already installed+held via apt --"
 	@echo "  # this firewall drops outbound, so apt won't work once it's on"
-	@echo "  # (bootstrap-before-firewall ordering: ProposedStructure.md §2, issues.md C7)"
+	@echo "  # (bootstrap-before-firewall ordering: ProposedStructure.md §2, plan.md C7)"
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/nftables.conf /etc/nftables.conf"
 	@echo "  sudo systemctl enable --now nftables"
 	@echo ""
-	@echo "  # TODO: cmdline.txt/config.txt -> /boot/firmware/ merge is manual-only,"
-	@echo "  # not scripted here yet (single-line/no-duplicate concerns); see os/VERIFY.md"
+	@echo "  # cmdline.txt/isolcpus and config.txt/kernel= -> /boot/firmware/: deploy is"
+	@echo "  # copy-only and never edits the Pi's live boot config itself, so run this by"
+	@echo "  # hand. It's idempotent (checks before writing, won't duplicate entries on a"
+	@echo "  # repeat run) -- see os/merge-boot-config.sh for what it does and why."
+	@echo "  sudo sh $(DEPLOY_STAGING)/os/merge-boot-config.sh"
+	@echo "  sudo reboot"
 
 # --- Cleanup ---
 clean:

@@ -6,6 +6,7 @@
 #include "ring.h"
 #include "seqlock.h"
 #include "shm.h"
+#include "status.h"
 #include "tbuf.h"
 
 #include <errno.h>
@@ -300,6 +301,92 @@ static void test_next_gen(void) {
     TEST_CHECK(shm_next_gen(0, 0, UINT64_MAX) <= TBUF_GEN_MAX);
 }
 
+/* The ring shape audiod creates and analyzerd attaches (shm.h,
+ * ProposedStructure.md §3). */
+static void test_ring_shape(void) {
+    const uint64_t cap = SHM_RING_CAP_FRAMES;
+
+    TEST_EQ(SHM_RING_FRAME_SIZE, 2 * sizeof(float)); /* pcm_capture's L/R float32 */
+    TEST_EQ(cap, 1u << 17);
+    TEST_EQ(cap & (cap - 1), 0);                     /* ring.h: power of two */
+    TEST_EQ(ring_bytes(SHM_RING_CAP_FRAMES, SHM_RING_FRAME_SIZE),
+            RING_ALIGN + cap * SHM_RING_FRAME_SIZE);
+    TEST_EQ(ring_bytes(SHM_RING_CAP_FRAMES, SHM_RING_FRAME_SIZE), 1048640u);
+    /* One 32768-point FFT window plus the 100 ms delay search at 96 kHz. */
+    TEST_CHECK(cap >= 32768u + 9600u);
+}
+
+/* audiod's ring segment at the shared shape, read the way analyzerd will. */
+static void test_ring_shape_shm(void) {
+    struct shm_seg ws = {0}, rs = {0};
+    struct ring_writer w;
+    struct ring_reader rd;
+    float f[48 * 2], got[48 * 2];
+    const size_t len = ring_bytes(SHM_RING_CAP_FRAMES, SHM_RING_FRAME_SIZE);
+    const char *name = name_for("shape");
+
+    for (size_t i = 0; i < sizeof f / sizeof f[0]; i++)
+        f[i] = (float)i / 128.0f - 0.25f;
+
+    TEST_EQ(shm_seg_create(&ws, name, len, MODE), 1);
+    TEST_EQ(ring_init(ws.base, SHM_RING_CAP_FRAMES, SHM_RING_FRAME_SIZE, 1, &w), 0);
+    TEST_EQ(shm_seg_attach(&rs, name, len, 0), 0);
+    TEST_EQ(ring_reader_attach(&rd, rs.base, SHM_RING_CAP_FRAMES, SHM_RING_FRAME_SIZE), 0);
+
+    TEST_EQ(ring_push(&w, f, 48), 0); /* one 48-frame period */
+    TEST_EQ(ring_read(&rd, got, 48), 0);
+    TEST_EQ(memcmp(got, f, sizeof f), 0);
+    TEST_EQ(ring_read(&rd, got, 1), -EAGAIN);
+
+    cleanup(name, &ws, &rs);
+}
+
+/* audiod's setup_shm restart sequence on the status segment: a kept segment
+ * with a valid header gives gen = prev + 1, and a reader from the old run
+ * sees the restart. */
+static void test_status_gen_restart(void) {
+    struct shm_seg ws = {0}, rs = {0};
+    struct seqlock_writer w;
+    struct seqlock_reader rd, peek;
+    struct status_block st = {0}, got;
+    const size_t data = sizeof(struct status_block);
+    const size_t len = seqlock_bytes(data);
+    const char *name = name_for("stgen");
+    uint32_t g1, g2;
+
+    /* First start: fresh segment, nothing to peek. */
+    TEST_EQ(shm_seg_create(&ws, name, len, MODE), 1);
+    TEST_EQ(seqlock_reader_attach(&peek, ws.base, data), -EPROTO);
+    g1 = shm_next_gen(0, 0, 7);
+    TEST_EQ(seqlock_init(ws.base, data, g1, &w), 0);
+    st.heartbeat = 1;
+    seqlock_write(&w, &st);
+
+    TEST_EQ(shm_seg_attach(&rs, name, len, 0), 0);
+    TEST_EQ(seqlock_reader_attach(&rd, rs.base, data), 0);
+    TEST_EQ(seqlock_read(&rd, &got), 0);
+    TEST_EQ(got.heartbeat, 1);
+
+    /* Restart: the segment is kept and its gen read back. */
+    TEST_EQ(shm_seg_close(&ws), 0);
+    TEST_EQ(shm_seg_create(&ws, name, len, MODE), 0);
+    TEST_EQ(seqlock_reader_attach(&peek, ws.base, data), 0);
+    TEST_EQ(peek.gen, g1);
+    g2 = shm_next_gen(1, peek.gen, 7);
+    TEST_EQ(g2, (g1 + 1) & TBUF_GEN_MAX);
+    TEST_EQ(seqlock_init(ws.base, data, g2, &w), 1);
+    TEST_EQ(shm_seg_replaced(&rs), 0);
+
+    /* The old reader sees the restart, then the new run's data. */
+    st.heartbeat = 1;
+    seqlock_write(&w, &st);
+    TEST_EQ(seqlock_read(&rd, &got), -ESTALE);
+    TEST_EQ(seqlock_read(&rd, &got), 0);
+    TEST_EQ(got.heartbeat, 1);
+
+    cleanup(name, &ws, &rs);
+}
+
 int main(void) {
     test_args();
     test_create();
@@ -311,5 +398,8 @@ int main(void) {
     test_corrupt_header_tbuf();
     test_corrupt_size();
     test_next_gen();
+    test_ring_shape();
+    test_ring_shape_shm();
+    test_status_gen_restart();
     return test_failures();
 }
