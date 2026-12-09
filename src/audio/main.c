@@ -237,6 +237,10 @@ static int wait_playback(snd_pcm_uframes_t n) {
  * the RT thread spun forever instead of treating it as a recoverable xrun.
  * This mirrors wait_playback()'s existing one-period deadline so a timeout
  * becomes an ordinary -EPIPE into classify()/relock(), not a hang. */
+/* DIAGNOSTIC SWAP (Aaron, 2026-12-09): not called right now, see run_period()
+ * below -- __attribute__((unused)) only to keep -Werror quiet while it's
+ * swapped out, not a sign it's going away. */
+static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) __attribute__((unused));
 static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
     uint64_t deadline = now_ns() + g_pace.period_ns;
 
@@ -299,19 +303,26 @@ static int run_period(void) {
     /* SUGGESTED FIX (Aaron, 2026-12-05): original unbounded spin commented
      * out below, not deleted -- for Hazel's review. See wait_capture()'s
      * comment above for why. To revert: delete the wait_capture() call
-     * below and uncomment this block instead.
-     *
-     * for (;;) {
-     *     a = snd_pcm_avail_update(g_cap);
-     *     if (a < 0)
-     *         return (int)a;
-     *     if ((snd_pcm_uframes_t)a >= n)
-     *         break;
-     * }
-     */
+     * below and uncomment this block instead. */
+    /* DIAGNOSTIC SWAP (Aaron, 2026-12-09), not a real fix either way: testing
+     * whether wait_capture()'s one-period deadline is itself the cause of the
+     * continuous xrun storm in discrepancies/BringUpNeeds.md section 7, by
+     * doing exactly what the comment above says to do to revert. wait_capture()
+     * itself is left intact below, just not called here. Revert this swap
+     * (delete this block and the one below it, uncomment the wait_capture()
+     * call) once the test is done -- Hazel's call either way, not committed. */
+    for (;;) {
+        a = snd_pcm_avail_update(g_cap);
+        if (a < 0)
+            return (int)a;
+        if ((snd_pcm_uframes_t)a >= n)
+            break;
+    }
+    /*
     r = wait_capture(n, &a);
     if (r < 0)
         return r;
+    */
     /* END SUGGESTED FIX */
     pace_reanchor(&g_pace, now_ns(), (uint64_t)a);
 

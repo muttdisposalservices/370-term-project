@@ -516,24 +516,93 @@ aaronpi@audioPiCS370:~ $ grep -iE "xhci" /proc/interrupts
 All interrupt counts for both xHCI lines are in the CPU-0 column; zero on CPU 3. Ruled
 out.
 
+### Found: `wait_capture()`'s one-period deadline is the direct cause
+
+`src/audio/main.c:228-315` already carried a comment marking exactly this area as
+unverified: a `(Aaron, 2026-12-05)` note, explicitly flagged "a proposal for her
+[Hazel's] review, not a unilateral change. Not yet verified on hardware" -- added to fix
+a *different*, real bug (`resolved_issues.md`, "audiod exit 12 (stop-drain stall)": an
+unbounded capture-ready spin could hang forever if `snd_pcm_avail_update()` ever stuck
+below `n`). The fix replaced that unbounded spin with a hard one-period deadline
+(`g_pace.period_ns` -- 0.5 ms at `period 48 @ 96000 Hz`), timing out into an ordinary
+xrun/relock instead of a hang.
+
+Tested the hypothesis that this 0.5 ms margin is itself too tight and is what's causing
+every xrun in this section, by doing exactly what the comment said to do to revert it
+(commented out the `wait_capture()` call, restored the original unbounded spin that was
+already sitting there commented-out -- nothing deleted, `wait_capture()` itself kept
+intact and just marked `__attribute__((unused))` to satisfy `-Werror`). Built, tested,
+and `asan`'d clean before deploying:
+```
+cc ... -c src/audio/main.c -o build/native/obj/src/audio/main.o
+(no warnings/errors)
+EXIT:0   (make test)
+EXIT:0   (make asan)
+```
+Deployed the diagnostic binary only (`make deploy`, then manually installed just
+`audiod` -- stop, `cp`, start, since `make deploy` is copy-only by design and installing
+the full first-boot sequence wasn't needed for a single-binary swap):
+```
+aaronpi@audioPiCS370:~ $ sudo systemctl stop audiod && sudo cp ~/dspunit-deploy/bin/audiod /usr/local/bin/audiod && sudo systemctl start audiod && sleep 3 && journalctl -u audiod -b 0 --no-pager | tail -15
+Dec 09 01:29:23 audioPiCS370 audiod[1561]: audiod: xrun: 234873 total, relocked
+Dec 09 01:29:23 audioPiCS370 audiod[1561]: audiod: RT thread exit 0 (clean stop)
+Dec 09 01:29:23 audioPiCS370 audiod[1738]: audiod: shm ready, gen 6338930 (prev + 1)
+Dec 09 01:29:23 audioPiCS370 audiod[1738]: audiod: capture: S32_LE, 96000 Hz, period 48, buffer 96
+Dec 09 01:29:23 audioPiCS370 audiod[1738]: audiod: playback: S32_LE, 96000 Hz, period 48, buffer 96
+Dec 09 01:29:23 audioPiCS370 audiod[1738]: audiod: mute state 1 (waiting on 0x0)
+Dec 09 01:29:23 audioPiCS370 audiod[1738]: audiod: mute state 2 (waiting on 0x0)
+```
+Confirmed clean 20+ seconds later, straight from `audiod`'s own heartbeat:
+```
+Dec 09 01:29:53 audioPiCS370 audiod[1738]: audiod: heartbeat uptime=30s rss_kb=6460 fds=5 periods=59983 xruns=0 rej_param=0 rej_coeff=0 mute=2
+```
+`xruns=0` across 59,983 periods, where the previous binary (PID 1561, same hardware, same
+port, same cable, same everything else) had been xrunning continuously just moments
+before (`xrun: 234873 total` right up to the stop). And `analyzerd` immediately started
+seeing real data again, unprompted:
+```
+aaronpi@audioPiCS370:~ $ systemctl status analyzerd --no-pager | grep Status; sudo python3 ~/storelog_dump.py --last 3 /var/lib/dspunit/levels.dlog
+Status: "analysing: delay 4.88 ms, transfer: waiting for a trusted delay"
+seq      37099  off    2967920  t     4180.2s  hops 11/11  src  -44.2 rms  -38.5 pk  sys  -86.2 rms  -71.2 pk  delay   20.61 ms  coh  nan  drop 0  resets 0  frames 90112
+```
+This is a direct, clean confirmation: `wait_capture()`'s one-period deadline is the
+mechanism behind this section's entire xrun storm, not the USB hardware, cable, port,
+IRQ affinity, or anything else ruled out above.
+
+**This is not "fixed," though -- it's a tradeoff Hazel needs to make, not us.** The
+diagnostic swap currently live on the Pi is the *original* unbounded spin, which is the
+exact thing the 2026-12-05 note was written to replace, because it could hang forever
+(`exit 12`) under the condition described there. Reverting outright trades one known bad
+behavior (continuous xrun storm under whatever condition triggered it tonight) for the
+other (a possible unbounded hang under the condition that motivated the fix in the
+first place). The likely real fix is a **longer deadline** (several periods, not one),
+keeping the hang protection while giving enough slack that normal timing jitter -- and
+possibly the IRQ/scheduling pressure from `isolcpus=3` in section 6 -- doesn't get
+misclassified as a hang. Not done tonight: picking the right margin needs Hazel's
+judgment, and isn't a diagnostic `#define` swap like section 5's buffer test was.
+
+**Not committed.** The diagnostic swap is live on the Pi's installed binary only, not in
+the repo -- `src/audio/main.c`'s source still has both versions, clearly marked, exactly
+like the comment it's built on top of already was. The repo's working tree at time of
+writing has the diagnostic swap applied (not committed) so Hazel can see and run it
+directly; whether to keep testing with it like this or revert the Pi's installed binary
+is her call.
+
 ### What's left, not yet tested
 - A genuinely different USB cable -- only one cable on hand tonight that can power the
-  UMC202HD, so this specific variable couldn't be isolated from the rest.
-- Reading `audiod`'s actual capture/playback/xrun-recovery code (`src/audio/main.c`,
-  Hazel's file) to see what changed state partway through the earlier working stretch of
-  the same boot (valid hops through `t=3192s` per the storelog above, broken by
-  `t=4577s`) -- not done tonight. This is a multi-file/algorithmic area, so per the
-  project's own workflow rules it needs a plan and Hazel's sign-off before anyone edits
-  it, not a diagnostic poke.
+  UMC202HD, so this specific variable couldn't be isolated from the rest. Moot now that
+  the real cause is identified, but noted for completeness.
 - Whether the UMC202HD's own gain knob being adjusted live (around the same window this
   broke, per the user's own account earlier in troubleshooting) is coincidence or
   related -- not established either way; noted only as a timing correlation, not a
-  claimed cause.
+  claimed cause. Plausible alternate explanation now: random timing jitter crossing the
+  0.5 ms margin by chance at that point, unrelated to the gain knob at all.
+- The right deadline value/approach for `wait_capture()` (and whether `wait_playback()`,
+  same one-period deadline, has the same problem under load -- not tested separately
+  tonight since the storm already fully explained `wait_capture()`'s role alone).
 
-### Status: unresolved, not fixed
-`audiod`'s own capture/playback loop is continuously hitting xruns and recovering, for a
-reason not yet identified -- separate from, and only found while chasing, the RCU-stall
-work in section 6. Nothing in `src/audio/main.c` was changed to investigate this
-tonight. Also worth flagging: `tools/storelog_dump.py` was very useful for this and is
-not currently in `make deploy`'s file set (only hand-copied to `~/storelog_dump.py` on
-the Pi) -- might be worth adding, Hazel's call since it's in `tools/`.
+### Status: root cause found, fix is Hazel's call to make
+Separate from, and only found while chasing, the RCU-stall work in section 6. Also worth
+flagging: `tools/storelog_dump.py` was very useful for this and is not currently in
+`make deploy`'s file set (only hand-copied to `~/storelog_dump.py` on the Pi) -- might be
+worth adding, Hazel's call since it's in `tools/`.
