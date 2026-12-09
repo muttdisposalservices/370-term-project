@@ -189,3 +189,180 @@ phone into line-in playing music, mic live picking up the background music.
   endpoint on a *different* USB controller (`xhci-hcd.1`, bus 3) overrunning is not
   explained yet — worth checking `/proc/interrupts` and RT thread CPU affinity /
   `sched_rt_runtime_us` next, not guessing at a fix from this alone.
+
+## 6. Root cause found (2026-12-08/09): `rcu_nocbs=3` has never worked on this kernel
+
+Every claim below has its raw command+output attached. Persistent journaling (section 3)
+started working partway through this session (an `/etc/systemd/journald.conf.d/
+99-persistent.conf` drop-in setting `Storage=persistent` was added; it took effect on a
+later reboot, cause not fully nailed down), which is how we got the Pi's own uncut
+journal for the boot that crashed, instead of only the externally-captured log that died
+when the network did.
+
+### Claim: the xHCI overrun is a harmless, recovered-from transient, not the failure
+Real journal for the boot that crashed under trial-1 config (`journalctl -b -1 -o
+short-monotonic`), real phone+mic audio flowing, UMC202HD attached:
+```
+[ 1594.753157] audioPiCS370 systemd[1]: Starting audiod.service - audiod: UMC202HD I/O daemon...
+[ 1594.771955] audioPiCS370 audiod[1333]: audiod: shm ready, gen 13614693 (seeded)
+[ 1595.215994] audioPiCS370 audiod[1333]: audiod: capture: S32_LE, 96000 Hz, period 48, buffer 96
+[ 1595.635233] audioPiCS370 audiod[1333]: audiod: playback: S32_LE, 96000 Hz, period 48, buffer 96
+[ 1595.640034] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.640323] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.640464] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.640623] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.640775] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.640905] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.641064] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.641189] audioPiCS370 kernel: xhci-hcd xhci-hcd.1: WARN: buffer overrun event for slot 1 ep 4 on endpoint
+[ 1595.652289] audioPiCS370 systemd[1]: Started audiod.service - audiod: UMC202HD I/O daemon.
+[ 1596.901549] audioPiCS370 audiod[1333]: audiod: mute state 1 (waiting on 0x0)
+[ 1596.916725] audioPiCS370 audiod[1333]: audiod: mute state 2 (waiting on 0x0)
+```
+8 overrun lines, all within 1.2 seconds of stream start, then normal operation resumes
+(`mute state 1`/`2`) 1.26 s later. Same 8-line pattern showed up in trial 1's *external*
+dmesg capture too (section 5), independent of isolation config -- it happens every time
+audiod starts, isolation or not, and is not what kills the system.
+
+### Claim: the actual killer is audiod's own RT thread starving `rcuc/3`
+Same journal, same boot, ~209 s after the lines above:
+```
+[ 1805.688121] audioPiCS370 kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
+[ 1805.691838] audioPiCS370 kernel: CPU: 3 UID: 985 PID: 1337 Comm: audiod Not tainted 6.18.65+rpt-rpi-v8-rt #1 PREEMPT_RT  Debian 1:6.18.65-1+rpt1
+[ 1805.692328] audioPiCS370 kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
+[ 1805.692375] audioPiCS370 kernel: CPU: 3 UID: 985 PID: 1337 Comm: audiod Not tainted 6.18.65+rpt-rpi-v8-rt #1 PREEMPT_RT  Debian 1:6.18.65-1+rpt1
+[ 1805.692635] audioPiCS370 kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
+[ 1805.692742] audioPiCS370 kernel: CPU: 3 UID: 985 PID: 1337 Comm: audiod Not tainted 6.18.65+rpt-rpi-v8-rt #1 PREEMPT_RT  Debian 1:6.18.65-1+rpt1
+[ 1805.692995] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 1808.488020] audioPiCS370 kernel: usb 1-2: reset low-speed USB device number 2 using xhci-hcd
+[ 1868.708122] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 1931.728085] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 1994.748090] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2057.768083] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2120.788081] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2183.808083] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2309.848086] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2309.848457] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2372.868085] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2435.888083] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2498.908085] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2561.928083] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2624.948082] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2687.968112] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2750.988117] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2814.008084] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2877.028083] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 2940.048087] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+[ 3003.068089] audioPiCS370 kernel: rcu: INFO: rcu_preempt detected stalls on CPUs/tasks:
+```
+Self-detected stall at t=1805.69 (209 s after start), naming `CPU: 3`, `Comm: audiod`
+directly. Repeats every ~63 s for the next ~1200 s (20 min) until the log for that boot
+ends (the Pi rebooted). `audiod`'s RT thread is confirmed `SCHED_FIFO` priority 80,
+pinned to core 3 and never sleeps by design (plan.md C1/C5/F1) -- a thread like that
+will never let a lower-priority thread on the same core run, so CPU 3's own `rcuc/3`
+kthread (responsible for reporting that core's RCU quiescent states) starves. This is
+exactly section 2's "Alternative to test" hypothesis, almost word for word, before we
+had any evidence either way.
+
+### Claim: `rcu_nocbs=3`/`nohz_full=3` are no-ops on this kernel -- direct evidence
+From the Pi, this boot, with `isolcpus=3 nohz_full=3 rcu_nocbs=3` restored in
+`/proc/cmdline` (trial 3):
+```
+aaronpi@audioPiCS370:~ $ journalctl -b 0 -k | grep -i rcu
+Dec 08 22:57:28 audioPiCS370 kernel: Kernel command line: reboot=w coherent_pool=1M 8250.nr_uarts=1 pci=pcie_bus_safe cgroup_disable=memory numa_policy=interleave nvme.max_host_mem_size_mb=32  numa=fake=8 system_heap.max_order=0 smsc95xx.macaddr=88:A2:9E:6A:6B:7E vc_mem.mem_base=0x3fc00000 vc_mem.mem_size=0x40000000  console=ttyAMA10,115200 console=tty1 root=PARTUUID=f1e01dd1-02 rootfstype=ext4 fsck.repair=yes rootwait ds=nocloud;i=rpi-imager-1796519988553 cfg80211.ieee80211_regdom=US isolcpus=3 nohz_full=3 rcu_nocbs=3
+Dec 08 22:57:28 audioPiCS370 kernel: Unknown kernel command line parameters "ds=nocloud;i=rpi-imager-1796519988553 nohz_full=3 rcu_nocbs=3", will be passed to user space.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu: Preemptible hierarchical RCU implementation.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu:         RCU event tracing is enabled.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu:         RCU priority boosting: priority 1 delay 500 ms.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu:         RCU_SOFTIRQ processing moved to rcuc kthreads.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu: srcu_init: Setting srcu_struct sizes based on contention.
+Dec 08 22:57:28 audioPiCS370 kernel: rcu: Hierarchical SRCU implementation.
+Dec 08 22:57:28 audioPiCS370 kernel:     rcu_nocbs=3
+```
+`isolcpus=3` is *not* in the "unknown parameters" list -- only `nohz_full=3` and
+`rcu_nocbs=3` are, and the last line shows `rcu_nocbs=3` landing as a literal string in
+userspace environment, not consumed by the kernel at all.
+
+Second, direct proof CPU 3 still owns its own RCU-core kthread (if `rcu_nocbs=3` worked,
+it would not; callback duty would move to `rcuo/*` threads instead):
+```
+aaronpi@audioPiCS370:~ $ ps -eo pid,comm | grep -i rcu
+dmesg | grep -iE "nocb|rcuo|rcuc"
+      4 kworker/R-rcu_gp
+      6 kworker/R-kvfree_rcu_reclaim
+     17 rcu_preempt
+     18 rcub/0
+     19 rcu_exp_par_gp_kthread_worker/0
+     20 rcuc/0
+     21 rcu_exp_gp_kthread_worker
+     28 rcuc/1
+     36 rcuc/2
+     44 rcuc/3
+     51 rcu_tasks_kthread
+     52 rcu_tasks_rude_kthread
+     53 rcu_tasks_trace_kthread
+    111 kworker/u16:3-kvfree_rcu_reclaim
+[    0.000000] Unknown kernel command line parameters "ds=nocloud;i=rpi-imager-1796519988553 nohz_full=3 rcu_nocbs=3", will be passed to user space.
+[    0.000000] rcu:     RCU_SOFTIRQ processing moved to rcuc kthreads.
+```
+`rcuc/3` (PID 44) exists. No `rcuo/*` thread exists anywhere in the list. This is true
+on `6.18.65+rpt-rpi-v8-rt` regardless of what `cmdline.txt` says, in every configuration
+this team has tested, including before this session -- the original "full isolation:
+real instability" claim that opened this file never had raw evidence attached (see
+section intro), so we don't know if it hit this same mechanism or something else.
+
+### Claim: with isolation restored anyway, the same real test ran 49+ minutes clean
+Same real audio-source setup (computer output -> UMC202HD line-in, mic resting on the
+speaker), same UMC202HD, same cmdline otherwise, just with `isolcpus=3 nohz_full=3
+rcu_nocbs=3` restored (the two RCU params confirmed dead above, `isolcpus=3` confirmed
+live):
+```
+aaronpi@audioPiCS370:~ $ journalctl -b 0 -k | grep -i rcu_preempt
+aaronpi@audioPiCS370:~ $
+```
+(empty -- zero stalls, checked at the ~209 s mark where trial 1 hit its first one, and
+again later)
+```
+aaronpi@audioPiCS370:~ $ systemctl status audiod | grep Active
+     Active: active (running) since Tue 2026-12-08 22:58:03 MST; 49min ago
+aaronpi@audioPiCS370:~ $ ps -eLo pid,tid,psr,rtprio,cls,stat,comm | grep -i audiod
+   1133    1133   2      -  TS SLsl audiod
+   1133    1138   3     80  FF DLsl audiod
+```
+RT thread confirmed still pinned (`psr 3`, `rtprio 80`, `FF`) 49 minutes in, past both
+trial 1's first stall (209 s) and its total failure window (~20-30 min), with zero
+stalls logged.
+
+**Caveat, attached honestly rather than left out:** partway through this run,
+`analyzerd`'s status read `"analysing: no estimate yet (Source below gate?)"` --
+```
+aaronpi@audioPiCS370:~ $ systemctl status analyzerd --no-pager | grep Status
+     Status: "analysing: no estimate yet (Source below gate?)"
+```
+-- because the computer's line-in-cabled output had paused/wasn't confirmed live for
+part of the run (the user could confirm the mic-audible speaker path but not the
+separately-cabled line-in path directly). This doesn't invalidate the RCU-stall
+comparison itself -- `audiod`'s RT thread busy-loops on CPU 3 identically whether muted
+or gated-closed or not (plan.md C1/F1; confirmed still `FF`/`psr 3` throughout per the
+`ps` output above) -- but it does mean this run isn't a complete, fully-loaded,
+confirmed-signal-the-whole-way-through soak. A clean rerun with a confirmed live signal
+throughout is still worth doing if time allows.
+
+### What this means for a fix
+- **Not fixable from `os/cmdline.txt` alone.** `rcu_nocbs=`/`nohz_full=` are dead
+  parameters on this kernel (direct evidence above); whatever protection "full
+  isolation" provides in practice, it isn't coming from those two.
+- **A real fix belongs in audiod (Hazel) or in the kernel build:** either the RT thread
+  needs to periodically yield/block long enough for `rcuc/3` to run, or the kernel needs
+  an actual `CONFIG_RCU_NOCB_CPU` build -- not verified directly (we inferred it from the
+  "Unknown parameter" message and the missing `rcuo/*` threads above, not from reading
+  the running kernel's `.config` itself; that'd be worth confirming for certain).
+- **Immediate, low-risk recommendation:** keep `isolcpus=3` in `cmdline.txt` -- it's the
+  one param here with confirmed real effect -- regardless of what happens with
+  `nohz_full=`/`rcu_nocbs=3`, which are dead weight on this kernel and could be dropped,
+  or kept as documentation of intent; team's call, not done unilaterally here.
+- Still open: a full clean 100+ min trial-3 soak with a confirmed-live signal the whole
+  way through, and someone checking the running kernel's actual `.config` for
+  `CONFIG_RCU_NOCB_CPU`/`CONFIG_NO_HZ_FULL` to confirm the inference above directly
+  instead of from the symptom.
