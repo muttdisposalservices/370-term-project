@@ -53,6 +53,15 @@
 #define AUDIOD_MAX_PERIOD  96u    /* 48, else 96 (C2) */
 #define AUDIOD_RT_CPU      3      /* C5 */
 #define AUDIOD_RT_PRIO     80     /* C5 */
+#define AUDIOD_STALL_PERIODS 8    /* DIAGNOSTIC (Aaron, 2026-12-09), not yet Hazel-
+                                     reviewed: wait_capture()/wait_playback()'s
+                                     deadline, in periods, instead of 1. See the
+                                     comment at wait_capture() and
+                                     discrepancies/BringUpNeeds.md section 7 --
+                                     testing whether a longer but still-bounded
+                                     deadline keeps the 2026-12-05 hang fix
+                                     (exit 12) while not misclassifying normal
+                                     jitter as a stall the way 1 period did. */
 #define AUDIOD_RT_STACK    (256u * 1024u)
 #define AUDIOD_PREFAULT    (64u * 1024u)
 #define AUDIOD_SHM_MODE    0600   /* F9 */
@@ -211,8 +220,11 @@ static int relock(int first, int *err) {
 /* Waits up to one period for playback room. The USB hw pointer moves in
  * chunks, so it can trail capture briefly; longer than a period means the
  * streams have slipped, which is handled as an xrun (C4). */
+/* DIAGNOSTIC (Aaron, 2026-12-09): deadline widened from 1 period to
+ * AUDIOD_STALL_PERIODS -- see that define and BringUpNeeds.md section 7.
+ * To revert: change back to `now_ns() + g_pace.period_ns`. */
 static int wait_playback(snd_pcm_uframes_t n) {
-    uint64_t deadline = now_ns() + g_pace.period_ns;
+    uint64_t deadline = now_ns() + AUDIOD_STALL_PERIODS * g_pace.period_ns;
 
     for (;;) {
         snd_pcm_sframes_t a = snd_pcm_avail_update(g_pb);
@@ -237,12 +249,13 @@ static int wait_playback(snd_pcm_uframes_t n) {
  * the RT thread spun forever instead of treating it as a recoverable xrun.
  * This mirrors wait_playback()'s existing one-period deadline so a timeout
  * becomes an ordinary -EPIPE into classify()/relock(), not a hang. */
-/* DIAGNOSTIC SWAP (Aaron, 2026-12-09): not called right now, see run_period()
- * below -- __attribute__((unused)) only to keep -Werror quiet while it's
- * swapped out, not a sign it's going away. */
-static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) __attribute__((unused));
+/* DIAGNOSTIC (Aaron, 2026-12-09): deadline widened from 1 period to
+ * AUDIOD_STALL_PERIODS, same reasoning as wait_playback() above -- see that
+ * define and BringUpNeeds.md section 7. The previous diagnostic swap (fully
+ * unbounded spin, tested first to confirm the one-period deadline was the
+ * cause at all) is reverted; this replaces it as the real candidate fix. */
 static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
-    uint64_t deadline = now_ns() + g_pace.period_ns;
+    uint64_t deadline = now_ns() + AUDIOD_STALL_PERIODS * g_pace.period_ns;
 
     for (;;) {
         snd_pcm_sframes_t a = snd_pcm_avail_update(g_cap);
@@ -303,26 +316,24 @@ static int run_period(void) {
     /* SUGGESTED FIX (Aaron, 2026-12-05): original unbounded spin commented
      * out below, not deleted -- for Hazel's review. See wait_capture()'s
      * comment above for why. To revert: delete the wait_capture() call
-     * below and uncomment this block instead. */
-    /* DIAGNOSTIC SWAP (Aaron, 2026-12-09), not a real fix either way: testing
-     * whether wait_capture()'s one-period deadline is itself the cause of the
-     * continuous xrun storm in discrepancies/BringUpNeeds.md section 7, by
-     * doing exactly what the comment above says to do to revert. wait_capture()
-     * itself is left intact below, just not called here. Revert this swap
-     * (delete this block and the one below it, uncomment the wait_capture()
-     * call) once the test is done -- Hazel's call either way, not committed. */
-    for (;;) {
-        a = snd_pcm_avail_update(g_cap);
-        if (a < 0)
-            return (int)a;
-        if ((snd_pcm_uframes_t)a >= n)
-            break;
-    }
-    /*
+     * below and uncomment this block instead.
+     *
+     * for (;;) {
+     *     a = snd_pcm_avail_update(g_cap);
+     *     if (a < 0)
+     *         return (int)a;
+     *     if ((snd_pcm_uframes_t)a >= n)
+     *         break;
+     * }
+     */
+    /* DIAGNOSTIC (Aaron, 2026-12-09): back to calling wait_capture() --
+     * confirmed (BringUpNeeds.md section 7) that the one-period deadline was
+     * the storm's cause by testing the unbounded spin above; now testing
+     * wait_capture()'s widened AUDIOD_STALL_PERIODS deadline instead, which
+     * keeps bounded hang protection instead of removing it outright. */
     r = wait_capture(n, &a);
     if (r < 0)
         return r;
-    */
     /* END SUGGESTED FIX */
     pace_reanchor(&g_pace, now_ns(), (uint64_t)a);
 
