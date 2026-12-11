@@ -133,6 +133,22 @@ static void test_reanchor(void) {
     TEST_EQ(p.anchor_ns, 0u);
 }
 
+/* The sleep ends PACE_WAKE_NS before polling starts, after the anchor, so
+ * the spin still sets the poll time; it saturates at 0 near time zero. */
+static void test_sleep_until(void) {
+    struct pace p;
+    static const uint32_t frames[] = {48, 96};
+    for (size_t i = 0; i < 2; i++) {
+        TEST_EQ(pace_init(&p, RATE, frames[i], 7000000), 0);
+        TEST_EQ(pace_sleep_until(&p), pace_poll_from(&p) - PACE_WAKE_NS);
+        TEST_CHECK(pace_sleep_until(&p) > p.anchor_ns);
+    }
+    TEST_EQ(pace_init(&p, RATE, 48, 0), 0);
+    TEST_EQ(pace_sleep_until(&p), 500000u - PACE_MARGIN_NS - PACE_WAKE_NS);
+    p.period_ns = PACE_MARGIN_NS + PACE_WAKE_NS - 1; /* poll point under the allowance */
+    TEST_EQ(pace_sleep_until(&p), 0u);
+}
+
 /* No drift or +-200 ppm, smooth pointer: always on time, never late. */
 static void test_drift(void) {
     static const double ppm[] = {0.0, 200.0, -200.0};
@@ -169,6 +185,7 @@ static void test_chunks_and_jitter(void) {
 int main(void) {
     test_init();
     test_reanchor();
+    test_sleep_until();
     test_drift();
     test_late_detection();
     test_catch_up();

@@ -23,6 +23,10 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   the rationale does not hold on arm64 -- confirmed real `SNDRV_PCM_IOCTL_SYNC_PTR` ioctl
   calls (issues.md F1). The loop is time-gated either way (F1 below); wording corrected
   in ProposedStructure.md §2 and rework.md's B entry.
+- **Amended 2026-12-10:** "the CPU that blocking would free has no other use" is wrong on
+  this kernel. `rcuc/3` runs on core 3 and starves under a thread that never sleeps
+  (BringUpNeeds.md §6, §8). The loop still polls near the boundary, but it now sleeps for
+  most of each period first (F1).
 
 ### C2. Period size: 48 frames, falling back to 96. Component: audiod. Owner: Hazel
 - **Decided:** at 96 kHz, 48 frames is 4 USB microframes, 0.5 ms and 2000 periods/s. If
@@ -208,8 +212,9 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     stopped, and playing zeros there would start a new OUT stream.
 - **Build:**
   - the sw_params, in the shared start/relock function (C4);
-  - the stall decision: done (`src/common/stall.h`, `src/common/stall.c`). Calling it from
-    the watchdog thread is still to do.
+  - the stall decision: done (`src/common/stall.h`, `src/common/stall.c`). The watchdog
+    thread calls it: done (`stall_check()` in `src/audio/main.c`). Exit 12 was seen on the
+    Pi (resolved_issues.md "audiod exit 12").
 - **Tests (shared):** done (`tests/test_stall.c`). They cover:
   - unarmed until the first change;
   - the exact 100 ms threshold;
@@ -266,6 +271,12 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   - This works whether or not each hw-pointer check is an ioctl on arm64. If it is, the
     ioctl, and the stream lock it shares with the xHCI IRQ thread, runs a few times per
     period instead of continuously.
+  - Added 2026-12-10: before that spin, the loop sleeps with an absolute
+    `clock_nanosleep` until `pace_sleep_until()`, which is `PACE_WAKE_NS` (100 µs,
+    proposed, not measured) before the poll point. That gives `rcuc/3` time to run (C1
+    amendment). The capture wait is bounded at 8 periods, or 50 ms for the first period
+    after a lock (BringUpNeeds.md §7). Tested in `tests/test_pace.c`
+    (`test_sleep_until`).
   - Added 2026-10-29: the loop gates on the capture PCM's avail.
     - The re-anchor backdates by the frames already past the boundary:
       anchor = now − (avail − period) frames.
@@ -278,7 +289,8 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
 - **Build:**
   - The prediction: done (`src/common/pace.h`, `src/common/pace.c`, with
     `PACE_MARGIN_NS`).
-  - The RT loop's spin and poll around it: still to do.
+  - The RT loop's spin and poll around it: done (`run_period()` and `wait_capture()` in
+    `src/audio/main.c`; the sleep was added 2026-12-10, see above).
 - **Tests (shared):** done (`tests/test_pace.c`). They run on a simulated hw pointer:
   - drift at 0 and ±200 ppm;
   - 12-frame steps with up to 30 µs of IRQ jitter;
@@ -320,11 +332,10 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     add setup without adding isolation.
   - rt-tune.service stays root, since it writes /proc/irq and cpufreq.
 - **Build:** the unit lines; the mode argument to `shm_seg_create`.
-- **Outstanding:**
-  - creating the `dspunit` system user in os/ (issues.md F9: Aaron);
-  - on the Pi, if `pthread_setschedparam` returns `EPERM` despite `LimitRTPRIO=80`, the
-    kernel has `CONFIG_RT_GROUP_SCHED` and audiod's cgroup has no RT budget. Exit 22
-    (F10) makes that visible.
+- **Outstanding:** none. **RESOLVED:**
+  - the `dspunit` system user: `os/sysusers.d/dspunit.conf` (2026-12-02, Aaron);
+  - the `EPERM` check (2026-12-05): on the Pi the RT thread holds `psr 3`, `rtprio 80`,
+    `FF` as `dspunit`, with no exit 22 (resolved_issues.md "audiod exit 12").
 
 ### F10 (audiod). Exit codes. Components: audiod, systemd. Owner: Hazel (unit line: Aaron; ctld codes: Aaron)
 - **Decided:** these codes, mirrored in a `src/audio/` header. They avoid 126-127, 128+n
@@ -347,8 +358,8 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
     `LimitMEMLOCK`, and a restart can't fix that.
   - A signal death (SIGSEGV, the watchdog's SIGKILL) restarts under `Restart=on-failure`.
 - **Build:** the header; every exit path uses it; the unit line.
-- **Outstanding:** ctld's codes (Aaron), in the same scheme (issues.md F10). analyzerd's
-  are F10 (analyzerd) below.
+- **Outstanding:** none. **RESOLVED (2026-12-05):** ctld's codes are in the same scheme
+  (`src/ctl/ctld_exit.h`, `systemd/ctld.service`). analyzerd's are F10 (analyzerd) below.
 
 ### F10 (analyzerd). Exit codes. Components: analyzerd, systemd. Owner: Hazel (unit line: Aaron)
 - **Decided:** these codes, in audiod's scheme. A code shared with audiod means the same
@@ -433,8 +444,8 @@ resolved_issues.md F15). Hardware checks on the unit are Aaron's.
   - impulse, DC and single-bin cosines at n = 32768;
   - Parseval's theorem;
   - the forward/inverse round trip to within 1e-12.
-- **Outstanding:** `LDLIBS_CTLD` needs `-lm` before ctld gets sources, because every
-  src/common object is linked into every daemon (issues.md F4: Aaron).
+- **Outstanding:** none. **RESOLVED:** `LDLIBS_CTLD` has `-lm` (Makefile:35). Every
+  src/common object is linked into every daemon, so ctld needs it (issues.md F4: Aaron).
 
 ### F6. analyzerd runs SCHED_OTHER on core 2. Components: analyzerd, systemd. Owner: Hazel (unit line: Aaron)
 - **Decided:** SCHED_OTHER, not FIFO 10.
@@ -488,12 +499,13 @@ Decided 2026-12-01. This claims D, which rework.md:13 had left unclaimed because
   - Since 2026-12-02, payload v1's coherence field is the aligned H(f) coherence
     (`summary_add_coherence`, `analysis/xfer.h`), not GCC-PHAT's same-span value. The
     old value read ρ² low (0.75 at 50 ms). The layout is unchanged.
-- **Outstanding:**
-  - **Aaron:** `StateDirectory=dspunit` in `analyzerd.service`.
-  - Demo evidence: a scripted tail tear (`truncate -s -7`), then restart. `kill -9`
-    rarely tears anything, because the page cache keeps completed writes. Do one real
-    power pull while logging.
-  - Rotation: unbounded growth is ~7 MB/day at 1 Hz. That's fine through the soak.
+- **Outstanding:** none. **RESOLVED:**
+  - `StateDirectory=dspunit` is in `analyzerd.service` (Aaron).
+  - Demo evidence: on real disk on the Pi, a scripted tail tear (`truncate -s -7`) was
+    reported and recovered as a 73-byte torn tail, and a real power pull left the data
+    intact with no sequence gap (resolved_issues.md, Pi bring-up 2026-12-03).
+- **Known limit:** no rotation. The log grows without bound at about 7 MB/day at 1 Hz,
+  which is fine through the soak.
 
 ## What can start now
 These parts depend only on decided items. The audiod and analyzerd items are Hazel's; the

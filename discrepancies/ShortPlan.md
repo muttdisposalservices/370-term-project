@@ -4,7 +4,7 @@
 Transcripts deferred to final submission. Finished items and their evidence live in
 [resolved_issues.md](resolved_issues.md) ("Pi bring-up, 2026-12-03").
 
-## Status (2026-12-06)
+## Status (2026-12-06; Hazel/Aaron sections updated 2026-12-10)
 - **Confirmed on the Pi:**
   - native build and tests;
   - audiod, analyzerd and ctld under systemd as `dspunit`, through the udev/`BindsTo=`
@@ -27,38 +27,25 @@ Transcripts deferred to final submission. Finished items and their evidence live
   - STATUS lines showing EQ convergence with ctld publishing;
   - after convergence, `systemctl restart analyzerd`: the journal should show
     "EQ gains restored".
-- **`coh: nan` evidence.** Send:
-  - the raw log file, or the dump output for the record's seq and its neighbours
-    (seq−1, seq+1);
-  - analyzerd's journal around that time (`journalctl -u analyzerd`), especially any
-    `attached to ring`, `bypass`, `delay moved` or `non-finite transfer state` lines.
-- **RT kernel + full CPU isolation: real instability, unresolved.** With `isolcpus=3
-  nohz_full=3 rcu_nocbs=3` (the intended full set) and the UMC202HD attached -- which
-  auto-starts the already-enabled daemons via `BindsTo=dev-umc202hd.device` -- the Pi
-  fails three different ways across separate trials: instant power-off ~30s after
-  plug-in; instant power-off few min after umc attached; a gradual system-wide
-  slowdown into a full hang. Timing is non-deterministic.
-  - Ruled out: phantom power (identical crash on/off); `cmdline.txt`/`config.txt`
-    corruption (both confirmed byte-for-byte clean on the live Pi); a wrong/mismatched
-    kernel image (`uname -r`/`-v` confirm `6.18.65+rpt-rpi-v8-rt`/`PREEMPT_RT` is really
-    what's running); the default `xhci-hcd` IRQ landing on the isolated core
-    (`/proc/interrupts` shows it on CPU0, even untuned).
-  - Confirmed stable: stock kernel (`...-rpi-2712`) + UMC202HD, any attach timing
-    (cold-boot or hot-plug), 100+ min soak, clean dmesg. `isolcpus=3` alone, and
-    `isolcpus=3 nohz_full=3` without `rcu_nocbs=3`, each ran a short watched window with
-    no crash -- but that pairing is itself a known-bad Linux config (`nohz_full` needs
-    `rcu_nocbs` on the same core) and separately caused the gradual hang above once the
-    daemons kept that core busy long enough.
-  - Not yet tried: `os/rt-tune.sh` (moves every IRQ off cores 2-3, disables `irqbalance`,
-    and forces the `performance` governor on *all* cores -- that last part raises
-    sustained power draw everywhere, which could make a power-budget problem worse, not
-    better).
-  - Leading hypothesis, unconfirmed: a marginal power/thermal budget tripped by audiod's
-    real `SCHED_FIFO` 80 thread pegged on a truly isolated, tickless core (only reachable
-    with all three params correct together) plus the UMC202HD's own draw. No direct
-    voltage/current reading has been caught at the actual moment of failure despite
-    several live-capture attempts (`dmesg -wT`, a `vcgencmd pmic_read_adc` loop) --
-    nothing unusual showed on screen before any of the three failures.
+- **Hardware run of the audiod RT-loop fix (2026-12-10, Hazel).** It addresses your
+  BringUpNeeds.md §7/§8 xrun storm and the RCU stall on CPU 3 (resolved_issues.md, "audiod
+  xrun storm and RCU stall").
+  - The steady-state deadline stays at 8 periods; the first wait after a lock gets 50 ms.
+  - The RT loop now sleeps for about 300 µs of every period so `rcuc/3` can run.
+  - Pull, `make deploy`, install audiod, restart. With a live signal for ≥30 min, send:
+    - `journalctl -k -b 0 | grep rcu_preempt` (should be empty);
+    - audiod heartbeat lines (`xruns=` should stay flat after startup);
+    - `ps -eLo pid,tid,psr,rtprio,cls,comm | grep audiod` (`3 80 FF`).
+  - If xruns rise, send them: `PACE_WAKE_NS` (100 µs, src/common/pace.h) is a proposed
+    wake-latency allowance, not a measured one.
+- **`coh: nan`: closed** with your §7 records (resolved_issues.md). Nothing more needed.
+- **RT kernel + isolation.** The hang/stall half is covered by BringUpNeeds.md §6-8 and
+  the fix above. Keep `isolcpus=3`. Dropping the dead `nohz_full=3 rcu_nocbs=3` is your
+  call.
+- **Intermittent full power loss (OvernightSession-2026-12-09.md item 7).** Still
+  unexplained. `power_reset`/`usb_over_current_detected` read all zeros, and boots -9..-2
+  from §8 haven't been pulled yet. Recheck after the fix above: some of the earlier
+  "power-offs" may have been the RCU-stall reboot loop.
 
 ### Open
 - **F11.** plan.md F11 asks for audiod to switch from `Wants=` to
@@ -93,6 +80,13 @@ Transcripts deferred to final submission. Finished items and their evidence live
   - `make soakfetch PI=... SOAK=<stamp>`: only the fetch and the verdicts, for after a
     dropped session.
   - CLAUDE.md's Commands line then needs `PI=`.
+  - (2026-12-10) soakcheck now also writes `kernel.log` to the soak directory, and its
+    verdicts include `kernel-rcu` and `xruns`. Rsyncing the whole directory already picks
+    both up, so the target needs no change for them.
+- **`make test`: add the Python suites** (Hazel's, both stdlib `unittest`, no
+  hardware):
+  - `python3 -m unittest discover -s ui/tests` (31 tests);
+  - `python3 -m unittest discover -s tools/tests` (17 tests, new).
 - **ctld heartbeat (Hazel edited your file, for logging only).** It was added for the 48 h
   soak log's hourly liveness/RSS/count requirement; ctld's behaviour is otherwise
   unchanged. `src/ctl/main.c` now logs
@@ -142,29 +136,30 @@ Transcripts deferred to final submission. Finished items and their evidence live
   - F12 aarch64 sysroot (soft).
 - **Before the final demo:** Hazel's Pi access (password auth now; key-only isn't
   deployed).
+- **`make deploy`: ship `tools/storelog_dump.py`** (your BringUpNeeds §8 question). Yes,
+  please; it's how the storm was found.
+- **Your docs, also stale (2026-12-10):**
+  - rework.md's B entry says blocking "buys nothing" on core 3. `rcuc/3` makes that
+    wrong; see plan.md C1's 2026-12-10 amendment.
+  - left-to-do.md lists `miccurve.c` as a stub. It was filled in at 73c7082.
+  - left-to-do-plan.md step 4 gives ui wiring to Hazel. `systemd/`, `os/` and the
+    Makefile are yours (CLAUDE.md), so it's the "ui wiring" item above.
 - **Nits:**
   - commented-out line at the end of `sock_server_reply`;
   - `.vscode/c_cpp_properties.json` has WSL-only paths.
 
 ## Hazel
 
-### Checkpoint
-- **`coh: nan` with a valid delay** (needs Aaron's record and journal). Likely by design
-  (summary.h): delay is logged for every GCC-PHAT estimate; coherence only when
-  `transfer()` (analysis/main.c) reaches an aligned H(f). NaN means every hop with a
-  delay that second returned early, by one of:
-  - peak < `AZ_PEAK_MIN` (not in the record). Signature: `resets 0`, `valid_hops`
-    ≈ 8-11. Most likely.
-  - window warm-up after a refill (ring attach, bypass change): `fill < AZ_N + h_delay`
-    skips the first one or two GCC hops. Signature: `resets ≥ 1` here or at seq−1, low
-    `valid_hops`, an `attached to ring`/`bypass` journal line.
-  - xfer `-ERANGE`. Signature: `resets ≥ 1` plus `non-finite transfer state` in the
-    journal.
-  - Not causes: delay beyond history (`AZ_MAX_LAG` 100 ms < 170 ms history,
-    static-asserted); a realign reset (it carries on to `xfer_update` the same hop).
+### Done 2026-12-10 (resolved_issues.md)
+- audiod RT-loop fix for the BringUpNeeds §7/§8 storm and RCU stall. Lab box green; the
+  Pi run is Aaron's.
+- `coh: nan`: closed as designed.
+- `images/dsp-architecture.svg` updated for the per-period sleep and the ignored
+  `nohz_full`/`rcu_nocbs`; PNG re-exported (issues.md §7).
 
 ### Next (no hardware)
-- **Docs:** re-export `images/dsp-architecture.png` from the SVG (issues.md §7).
+- **M5:** `REFLECTION.md` (own); `DESIGN.md` (joint, from ProposedStructure.md);
+  `EVALUATION.md` (joint, after the soak).
 
 ### Blocked on Aaron
 - **ui on the Pi** (ctld.sock decision resolved; `ui.service` itself still to be wired):

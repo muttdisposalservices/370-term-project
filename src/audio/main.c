@@ -53,15 +53,12 @@
 #define AUDIOD_MAX_PERIOD  96u    /* 48, else 96 (C2) */
 #define AUDIOD_RT_CPU      3      /* C5 */
 #define AUDIOD_RT_PRIO     80     /* C5 */
-#define AUDIOD_STALL_PERIODS 8    /* DIAGNOSTIC (Aaron, 2026-12-09), not yet Hazel-
-                                     reviewed: wait_capture()/wait_playback()'s
-                                     deadline, in periods, instead of 1. See the
-                                     comment at wait_capture() and
-                                     discrepancies/BringUpNeeds.md section 7 --
-                                     testing whether a longer but still-bounded
-                                     deadline keeps the 2026-12-05 hang fix
-                                     (exit 12) while not misclassifying normal
-                                     jitter as a stall the way 1 period did. */
+#define AUDIOD_STALL_PERIODS 8    /* hw-pointer wait deadline, in periods: 1
+                                     stormed on the Pi (BringUpNeeds.md §7) */
+#define AUDIOD_FIRST_WAIT_NS 50000000ull /* first capture wait after a lock:
+                                     the first URBs take a few ms (plan.md
+                                     F1); under STALL_MS so a stuck start
+                                     relocks instead of exiting 12 */
 #define AUDIOD_RT_STACK    (256u * 1024u)
 #define AUDIOD_PREFAULT    (64u * 1024u)
 #define AUDIOD_SHM_MODE    0600   /* F9 */
@@ -97,6 +94,7 @@ static struct eq_coefs g_eq_cur, g_eq_next;
 static struct eq_state g_eqs;
 static int g_eq_staged;
 static int g_bypass;
+static int g_first_after_lock; /* next wait_capture() gets the start allowance */
 
 /* 4-byte samples at most (S32_LE, S24_LE). */
 static unsigned char g_raw_in[AUDIOD_MAX_PERIOD * AUDIOD_CHANNELS * 4];
@@ -185,6 +183,7 @@ static int lock_streams(int first) {
     r = pace_init(&g_pace, AUDIOD_RATE, (uint32_t)g_period, t0);
     if (r < 0)
         return r;
+    g_first_after_lock = 1;
     eq_reset(&g_eqs);
     mute_gate_locked(&g_gate);
     publish_status();
@@ -217,12 +216,10 @@ static int relock(int first, int *err) {
     return AUDIOD_EXIT_RELOCK;
 }
 
-/* Waits up to one period for playback room. The USB hw pointer moves in
- * chunks, so it can trail capture briefly; longer than a period means the
- * streams have slipped, which is handled as an xrun (C4). */
-/* DIAGNOSTIC (Aaron, 2026-12-09): deadline widened from 1 period to
- * AUDIOD_STALL_PERIODS -- see that define and BringUpNeeds.md section 7.
- * To revert: change back to `now_ns() + g_pace.period_ns`. */
+/* Waits up to AUDIOD_STALL_PERIODS for playback room. The USB hw pointer
+ * moves in chunks, so it can trail capture briefly; longer means the
+ * streams have slipped, which is handled as an xrun (C4). A one-period
+ * deadline misread ordinary jitter as a slip (BringUpNeeds.md §7). */
 static int wait_playback(snd_pcm_uframes_t n) {
     uint64_t deadline = now_ns() + AUDIOD_STALL_PERIODS * g_pace.period_ns;
 
@@ -237,25 +234,18 @@ static int wait_playback(snd_pcm_uframes_t n) {
     }
 }
 
-/* SUGGESTED FIX (Aaron, 2026-12-05) -- audiod is Hazel's file; this is a
- * proposal for her review, not a unilateral change. Not yet verified on
- * hardware against a reproduced stall -- see discrepancies/resolved_issues.md
- * ("audiod exit 12 (stop-drain stall)") for the evidence this responds to.
- *
- * Why: the capture-ready wait inlined in run_period() (just below) had no
- * deadline, unlike wait_playback() right above it. If snd_pcm_avail_update()
- * ever kept returning a non-negative value under n (observed stall: RT
- * thread parked in snd_pcm_ioctl, heartbeat frozen, exit 12 ~100ms later),
- * the RT thread spun forever instead of treating it as a recoverable xrun.
- * This mirrors wait_playback()'s existing one-period deadline so a timeout
- * becomes an ordinary -EPIPE into classify()/relock(), not a hang. */
-/* DIAGNOSTIC (Aaron, 2026-12-09): deadline widened from 1 period to
- * AUDIOD_STALL_PERIODS, same reasoning as wait_playback() above -- see that
- * define and BringUpNeeds.md section 7. The previous diagnostic swap (fully
- * unbounded spin, tested first to confirm the one-period deadline was the
- * cause at all) is reverted; this replaces it as the real candidate fix. */
+/* Polls until a capture period is available. Bounded, so an avail that
+ * sticks under n becomes an ordinary -EPIPE into classify()/relock()
+ * instead of a spin that the watchdog ends with exit 12 (resolved_issues.md
+ * "audiod exit 12"). The first wait after a lock gets AUDIOD_FIRST_WAIT_NS:
+ * with only AUDIOD_STALL_PERIODS, a slow start would time out every relock
+ * and one xrun would never stop (BringUpNeeds.md §7). */
 static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
-    uint64_t deadline = now_ns() + AUDIOD_STALL_PERIODS * g_pace.period_ns;
+    uint64_t span = g_first_after_lock ? AUDIOD_FIRST_WAIT_NS
+                                       : AUDIOD_STALL_PERIODS * g_pace.period_ns;
+    uint64_t deadline = now_ns() + span;
+
+    g_first_after_lock = 0;
 
     for (;;) {
         snd_pcm_sframes_t a = snd_pcm_avail_update(g_cap);
@@ -269,7 +259,24 @@ static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
             return -EPIPE;
     }
 }
-/* END SUGGESTED FIX */
+
+/* Sleeps until pace_sleep_until(), leaving core 3 idle for part of every
+ * period so its rcuc/3 kthread can run (pace.h). Returns 0, or a negative
+ * errno from clock_nanosleep. EINTR can't happen (signals are blocked in
+ * this thread) but would only shorten the sleep; the spin covers it. */
+static int sleep_to_poll(void) {
+    uint64_t until = pace_sleep_until(&g_pace);
+    struct timespec ts;
+
+    if (now_ns() >= until)
+        return 0; /* late period: no time to give away */
+    ts.tv_sec = (time_t)(until / NS_PER_S);
+    ts.tv_nsec = (long)(until % NS_PER_S);
+    int r = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+    if (r != 0 && r != EINTR)
+        return -r;
+    return 0;
+}
 
 /* Applies a fresh ctld param block if it validates (C11). */
 static void poll_param(void) {
@@ -307,34 +314,19 @@ static int run_period(void) {
     const snd_pcm_uframes_t n = g_period;
     snd_pcm_sframes_t a = 0, rw; /* = 0: wait_capture() always sets it before
                                   * returning 0, but the compiler can't see
-                                  * that across the call (SUGGESTED FIX). */
+                                  * that across the call. */
     int r;
 
-    /* F1: spin on the clock, then poll the hw pointer near the boundary. */
+    /* F1: sleep, spin on the clock, then poll the hw pointer near the
+     * boundary. */
+    r = sleep_to_poll();
+    if (r < 0)
+        return r;
     while (now_ns() < pace_poll_from(&g_pace))
         ;
-    /* SUGGESTED FIX (Aaron, 2026-12-05): original unbounded spin commented
-     * out below, not deleted -- for Hazel's review. See wait_capture()'s
-     * comment above for why. To revert: delete the wait_capture() call
-     * below and uncomment this block instead.
-     *
-     * for (;;) {
-     *     a = snd_pcm_avail_update(g_cap);
-     *     if (a < 0)
-     *         return (int)a;
-     *     if ((snd_pcm_uframes_t)a >= n)
-     *         break;
-     * }
-     */
-    /* DIAGNOSTIC (Aaron, 2026-12-09): back to calling wait_capture() --
-     * confirmed (BringUpNeeds.md section 7) that the one-period deadline was
-     * the storm's cause by testing the unbounded spin above; now testing
-     * wait_capture()'s widened AUDIOD_STALL_PERIODS deadline instead, which
-     * keeps bounded hang protection instead of removing it outright. */
     r = wait_capture(n, &a);
     if (r < 0)
         return r;
-    /* END SUGGESTED FIX */
     pace_reanchor(&g_pace, now_ns(), (uint64_t)a);
 
     rw = snd_pcm_mmap_readi(g_cap, g_raw_in, n);

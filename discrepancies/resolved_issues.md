@@ -136,6 +136,12 @@ History only. Nothing here needs action.
 - **ui** (ShortPlan, Hazel) was implemented on 2026-12-06 and passes on the lab box. The
   Pi run waits on the ctld.sock decision; the unit, port and deploy step are Aaron's
   (ShortPlan). See the entry below.
+- **audiod xrun storm and RCU stall on core 3** (BringUpNeeds.md §6-8, Hazel's calls)
+  were fixed in code on 2026-12-10. The fix passes on the lab box; the hardware run is
+  Aaron's (ShortPlan). See the entry below. F14's "no loop-side yield needed" is
+  superseded by it.
+- **`coh: nan` with a valid delay** (ShortPlan, Hazel) was closed on 2026-12-10 as
+  designed behaviour, using Aaron's BringUpNeeds.md §7 records. See the entry below.
 
 Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
 written, so they no longer match the current files.
@@ -989,6 +995,9 @@ RP1-PCIe-MSI-wide limitation.
   and no loop-side yield are needed.
 - Caveat: this is 180 s, not the 48-hour soak (CLAUDE.md's test of last resort). If the
   soak ever shows xruns correlated with throttling, re-open this with that evidence.
+- *Superseded 2026-12-10:* the gap test couldn't see RCU starvation. `rcuc/3` is FIFO 1,
+  so it starves under the loop without the loop itself ever losing the CPU. A yield is
+  now needed; see "audiod xrun storm and RCU stall".
 
 ## Stale text (Aaron's item): OsOutline.md. Fixed (2026-10-29)
 
@@ -1155,3 +1164,121 @@ audiod.
   - SIGTERM: exit 0.
 
 **Not yet shown:** a run on the Pi as `dspunit`, and a ui.service unit (Aaron).
+
+## audiod xrun storm and RCU stall on core 3. Fixed in code (2026-12-10)
+
+**Original text (BringUpNeeds.md §7-8, Aaron, flagged for Hazel):**
+- §7: a continuous xrun storm (`xrun: 234873 total`, `hops 0/0`). With the unbounded
+  spin it went away (`xruns=0` over 59983 periods).
+- §8: with the deadline widened to 8 periods (f94026d) there were no xruns, but an
+  `rcu_preempt self-detected stall on CPU 3, Comm: audiod` appeared at t=28 s with
+  `isolcpus=3` set.
+- §6 adds that `nohz_full=3 rcu_nocbs=3` are ignored ("Unknown kernel command line
+  parameters"), so `rcuc/3` stays on core 3.
+
+**Cause, from that evidence (taken as given per Hazel, 2026-12-10):**
+- **Storm:** `wait_capture()`'s deadline starts about 50 µs before the boundary.
+  plan.md F1 already notes that the first period after `snd_pcm_start` takes a few ms.
+  With a one-period deadline every relock times out, so a single xrun never stops.
+- **Stall:** a FIFO-80 thread that never sleeps starves the FIFO-1 `rcuc/3`. The storm's
+  relocks (drop/prepare) gave `rcuc/3` time to run. Once the widening stopped the storm,
+  the stall surfaced.
+
+**Fix (`src/audio/main.c`, `src/common/pace.{h,c}`):**
+- `wait_capture()`/`wait_playback()`: the steady-state deadline stays at
+  `AUDIOD_STALL_PERIODS` = 8. The first capture wait after a lock gets
+  `AUDIOD_FIRST_WAIT_NS` = 50 ms, which is under `STALL_MS`, so a stuck start still
+  relocks instead of exiting 12.
+- `run_period()`: before the clock spin, `sleep_to_poll()` sleeps with an absolute
+  `clock_nanosleep` until `pace_sleep_until()`, which is the poll point minus
+  `PACE_WAKE_NS` (100 µs, proposed). That leaves about 300 µs of each 0.5 ms period for
+  `rcuc/3`. A late period skips the sleep. An error other than EINTR goes through
+  `classify()` to exit 1.
+- Aaron's 2026-12-05/09 SUGGESTED FIX and DIAGNOSTIC comment blocks, and the
+  commented-out unbounded spin, were replaced by plain comments.
+- Docs: plan.md C1 and F1 amendments; ProposedStructure.md §2.
+
+**Evidence (lab box):** `make` passes. `make test` and `make asan` pass with exit 0
+(26 test binaries each, 0 failures), including the new `test_sleep_until`.
+
+**Not yet shown:** a hardware run (Aaron, ShortPlan): ≥30 min with live signal, no
+`rcu_preempt` lines, and the heartbeat's `xruns=` flat after startup.
+
+## `coh: nan` with a valid delay. Closed (2026-12-10)
+
+**Original text (ShortPlan.md, Hazel):** "`coh: nan` with a valid delay (needs Aaron's
+record and journal). Likely by design..."
+
+**Evidence (BringUpNeeds.md §7, Aaron, 2026-12-09):** these records, with no storm
+present:
+```
+seq 27346 ... hops 12/12 src -45.4 rms ... sys -85.0 rms ... delay 9.34 ms coh nan ... resets 0
+seq 27363 ... hops 12/12 src -45.4 rms ... sys -83.3 rms ... delay 4.07 ms coh nan ... resets 0
+seq 37099 ... hops 11/11 src -44.2 rms ... sys -86.2 rms ... delay 20.61 ms coh nan ... resets 0
+Status: "analysing: delay 4.88 ms, transfer: waiting for a trusted delay"
+```
+
+**Conclusion:** this matches the "peak < `AZ_PEAK_MIN`" signature: `resets 0`, no
+reset journal line, and the status still waiting for a trusted delay.
+- The system mic is about 40 dB under the source, near the noise floor.
+- The GCC-PHAT delay wanders between 4 and 21 ms, never reaches `AZ_PEAK_MIN` (0.3,
+  analysis/main.c:80), and `transfer()` is never reached.
+- Coherence stays NaN, as designed (summary.h).
+
+There is no code change. A real `coh` needs the mic to hear audiod's output, as
+ShortPlan's Notes describe.
+
+## dsp-architecture.png re-export (issues.md §7, Hazel). Fixed (2026-12-10)
+
+**Original text:** "`images/dsp-architecture.png` needs re-exporting from
+`images/dsp-architecture.svg` ... No SVG-rendering tool was available to do the
+re-export in that session."
+
+**Fix:** `rsvg-convert -z 2` on the lab box gives 3400×2744, the same 2× size as the
+2026-10-29 export. The render was checked visually.
+
+**SVG text updated the same day** to match the 2026-12-10 RT-loop fix, then exported
+again at the same size:
+- RT thread box: "time-gated poll of the mmap hw ptr (B)" became "sleep → time-gated
+  poll of the hw ptr (B)", and "no blocking syscalls" became "sleeps each period so
+  rcuc/3 runs".
+- Kernel box: `isolcpus=3 nohz_full=3 rcu_nocbs=3` became `isolcpus=3 (nohz_full/rcu_nocbs:
+  ignored by this kernel)` (BringUpNeeds.md §6).
+
+A crop of both regions was checked visually: everything stays inside its box.
+
+## soakcheck: kernel RCU stalls and xrun growth. Implemented (2026-12-10)
+
+**Problem:**
+- `tools/soakcheck.py` read only the units' journals (`journalctl -u`), so the kernel's
+  `rcu_preempt ... stall` lines (BringUpNeeds.md §6, §8) never reached it.
+- audiod's `xruns=` counter was only shown in the report table, not checked.
+- A soak that stalled CPU 3 or had an xrun storm could still pass.
+
+**Implemented (`tools/soakcheck.py`):**
+- A second `journalctl -k -o short-iso-precise --since <start>` call, saved as `kernel.log`
+  next to `journal.log`. It's a separate call because `-k` with `-u` would return
+  nothing. If the read fails, `kernel-rcu` fails rather than being skipped.
+- **`kernel-rcu`:** fails on any `rcu_... detected stall(s)` or `self-detected stall`
+  line. The detail gives the count, the first time, and the `CPU: n ... Comm:` line.
+- **`xruns`:** audiod's heartbeat `xruns=` growth, measured per instance and starting
+  from each start's first heartbeat.
+  - A startup line, uptime going back, or the counter dropping starts a new instance.
+  - The check fails if growth is above `--xrun-max`, which defaults to 0 (the soak
+    target).
+- Offline: `--check-log J --check-kernel-log K`. Without `--check-kernel-log`,
+  `kernel-rcu` reports SKIP.
+- The root-required error now says `ctld.sock` is 0660, not 0600.
+
+**Evidence (lab box):**
+- `python3 -m unittest discover -s tools/tests`: 17 tests pass. They use synthetic
+  journals in the Pi's line formats and cover:
+  - both stall forms, the startup xHCI overrun transient (passes), and a missing or
+    unreadable kernel log;
+  - xrun growth, a counter reset across a restart, startup xruns, and `--xrun-max`;
+  - the `--check-log` command line end to end.
+- ui's 31 tests still pass.
+- `make`, `make test` and `make asan` pass (26 binaries each; no C changed).
+
+**Not yet shown:** a run on the Pi (needs Aaron's `make soakcheck` target), and
+`make test` running the Python suites (Makefile, Aaron; see ShortPlan).

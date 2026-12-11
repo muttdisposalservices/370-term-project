@@ -146,3 +146,7 @@ Pushing to repo.
 - Gave Claude the AT2020's response curve (published by Audio Technica in their spec sheet) for populating miccurve.c. Claude digitized the curve for more precise values along the sampling range within +-0.3dB with an additional +-1db from the abuse I've put that mic through. punk shows rock or wtv. Also resolved the saved dspunit eq gains with said curve.
 - Asked for the logic behind the NaN coherence issue. (likely cause) If cross-correlation is weak, GCC-PHAT returns a delay that transfer() won't use, so if every hop in a second is as such, the delay is untrusted. Fixing this requires an analyzerd journal + record from Aaron when this happens, so I updated the plan doc to notify him and my bullet for when it comes back.
 
+# 12/10 [Hazel]
+- Asked for a review of Aaron's recent commits wrt. what I'm responsible for. Temporarily bypassed the proof-over-description requirement to get this done.
+- Updated audiod RT loop and pacing to prevent xruns locking the Pi from running any analysis or dying. Updated tests, passed battery, updated docs. Also updated architecture SVG.
+- Updated soakcheck to also log kernel behavior in a separate file alongside audiod's xrun count + new soakcheck tests for said checks. Passed battery; updated docs. My coding is done, so I'm moving on to the docs.

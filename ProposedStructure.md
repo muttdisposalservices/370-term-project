@@ -126,6 +126,11 @@ Everything in this section is versioned under `os/` and `systemd/` and installed
     real ioctl (`SNDRV_PCM_IOCTL_SYNC_PTR`) that takes the stream lock -- confirmed on
     hardware (issues.md F1). Time-gating keeps it to a few calls per period, not
     continuous.
+    - **Amended 2026-12-10:** before the clock spin, the loop sleeps
+      (`clock_nanosleep`, absolute) until `PACE_WAKE_NS` (100 µs) before the poll point.
+      Core 3 is not idle apart from audiod: `rcu_nocbs=`/`nohz_full=` are ignored by this
+      kernel, so `rcuc/3` (FIFO 1) lives there, and a FIFO-80 thread that never sleeps
+      starves it into an RCU stall (discrepancies/BringUpNeeds.md §6, §8).
     - The loop gates on the capture PCM's avail.
     - Each re-anchor is backdated by the frames already past the boundary:
       anchor = now − (avail − period) frames. So a late detection (a delayed loop, or
@@ -221,7 +226,7 @@ Everything in this section is versioned under `os/` and `systemd/` and installed
 
 | Process | Lang / dir | Sched / core | Job |
 |---|---|---|---|
-| **audiod** | C17, `src/audio/` | RT thread: SCHED_FIFO 80, core 3 (self-pinned in code, §2); non-RT thread: SCHED_OTHER, cores 0-1 (default affinity, not pinned); `mlockall` (process-wide) | ALSA `hw:` mmap full-duplex loop, paced by polling the mmap hw pointer each period (mechanism B) rather than blocking in `poll()`/`snd_pcm_wait()`. Per period it reads L/R, applies the current EQ biquads (19 × 1/3-octave, float64) and the **limiter** to Source, writes to the DAC, and pushes raw L/R into the analysis ring. No malloc, no syscalls that block, no logging in the loop. |
+| **audiod** | C17, `src/audio/` | RT thread: SCHED_FIFO 80, core 3 (self-pinned in code, §2); non-RT thread: SCHED_OTHER, cores 0-1 (default affinity, not pinned); `mlockall` (process-wide) | ALSA `hw:` mmap full-duplex loop, paced by polling the mmap hw pointer each period (mechanism B) rather than blocking in `poll()`/`snd_pcm_wait()`. Per period it reads L/R, applies the current EQ biquads (19 × 1/3-octave, float64) and the **limiter** to Source, writes to the DAC, and pushes raw L/R into the analysis ring. No malloc and no logging in the loop. The only blocking syscall is one timed sleep per period, which lets core 3's `rcuc/3` run (§2, F1 amendment 2026-12-10). |
 | **analyzerd** | C17, `analysis/` | SCHED_OTHER, core 2 (`CPUAffinity=2` in the unit, plan.md F6) | Reads the ring and estimates the acoustic delay between Source and System (GCC-PHAT, `analysis/gccphat.c`). It then computes the smoothed transfer function H(f) = System/Source (`analysis/xfer.c`) from Source delayed by that amount (§4) and derives *bounded* EQ corrections. These are published as a new coefficient set. Analysis uses a 32768-point FFT (our own radix-2, `src/common/fft.c`, plan.md F5) with a hop of 8192 (341 ms window, 2.9 Hz bins, ≈ 11.7 analyses/s). H(f) is reduced to the EQ's 19 third-octave bands, with edges 100·2^(b/3) Hz up to 8 kHz (centres 112 Hz–7.2 kHz). This is the graded "intelligence" and is all our code. |
 | **ctld** | C17, `src/ctl/` | SCHED_OTHER, cores 0-1 | Control plane on a Unix domain socket: presets, limits, bypass, meters. It translates UI requests into parameter writes and is the only producer of the param block. It samples the status block at 20 Hz and serves meters to the ui. Always a separate daemon from the UI: the UI is Python and never maps shm, ctld is the sole producer of the shm param block, and CLAUDE.md keeps graded mechanisms out of Python. |
 | **ui** | Python, `ui/` | cores 0-1 | LAN web interface. It talks only to ctld's socket and never maps shm. It pushes meters to the browser over a WebSocket at 20 Hz. **No graded mechanism lives here.** Implemented (2026-12-06), stdlib only, since the Pi has no websocket package and apt is out once the firewall is up (§2). `ui/server.py` listens on port 8080 (`--port`) and serves one page (`ui/static/index.html`) plus `/ws`. It forwards bypass, preset and ceiling requests to ctld, which validates them. audiod's liveness comes from the METERS heartbeat (§5). |
@@ -412,7 +417,10 @@ if audiod replaces a segment (`src/common/shm.h`, §5, resolved_issues.md C12).
 - **Heartbeat line:** every daemon logs
   `heartbeat uptime=<s>s rss_kb=<n> fds=<n> <counters>`, 30 s after start and then every
   10 min (src/common/procstat.h; `ui/server.py` writes the same format, with
-  `clients=`/`polls=`). tools/soakcheck.py checks these lines in the soak journal.
+  `clients=`/`polls=`). tools/soakcheck.py checks these lines in the soak journal. It
+  also fails the soak if audiod's `xruns=` grows after each start's first heartbeat
+  (`--xrun-max`, default 0), or if the kernel log (`kernel.log`, from `journalctl -k`)
+  has any RCU stall line (discrepancies/BringUpNeeds.md §6-8).
 - **xrun:** detect it via `snd_pcm_status` on either PCM, count it in the status block,
   and log from a non-RT thread. Recovery stops and relocks **both** capture and playback
   through the start sequence in §1 (`snd_pcm_prepare` both, start capture, let it settle,

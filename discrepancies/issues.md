@@ -107,14 +107,6 @@ the other side reviews.
   - Still open: Input 1 unverified, and 46.76 dB on Input 2 doesn't meet the spec as
     measured.
 
-## 7. Stale text that will mislead whoever implements this
-
-- **[Hazel]** `images/dsp-architecture.png` needs re-exporting from `images/dsp-architecture.svg`
-  -- three lines of its "clock source N is not valid" quirk note were updated 2026-10-29
-  (now CONFIRMED on real hardware instead of inferred from kernel version; see
-  Components.md/ProposedStructure.md §1/os/VERIFY.md). No SVG-rendering tool was available
-  to do the re-export in that session.
-
 ## 8. By owner
 
 - **Aaron:**
