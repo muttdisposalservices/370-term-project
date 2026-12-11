@@ -1,4 +1,4 @@
-/* Real-input FFT for analyzerd (plan.md F5). Our own code: an n-point real
+/* Real-input FFT for analyzerd (ARCHIVE.md/plan.md F5). Our own code: an n-point real
  * transform runs as an n/2-point iterative radix-2 complex FFT plus the
  * standard even/odd split. n must be a power of two, at least 4.
  *

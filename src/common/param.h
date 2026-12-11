@@ -1,13 +1,13 @@
-/* The ctld -> audiod param block (ProposedStructure.md §3, resolved_issues.md C8,
- * resolved_issues.md C11).
+/* The ctld -> audiod param block (ARCHIVE.md/ProposedStructure.md §3, ARCHIVE.md/resolved_issues.md C8,
+ * ARCHIVE.md/resolved_issues.md C11).
  * struct param_block is the slot layout of the ctld -> audiod triple buffer
  * (src/common/tbuf.h). ctld is the sole producer; audiod validates before
- * ever applying it (plan.md C11).
+ * ever applying it (ARCHIVE.md/plan.md C11).
  *
  * tbuf_init zeroes every slot, and a zeroed param_block would otherwise pass
  * validation: ceiling_dbfs 0 is a valid (full-scale) ceiling, and bypass 0 is
  * a valid state, so neither field alone can tell "ctld published this" from
- * "never published" (resolved_issues.md C11, 2026-10-29). magic/version are what
+ * "never published" (ARCHIVE.md/resolved_issues.md C11, 2026-10-29). magic/version are what
  * makes that distinction: a never-published slot has magic 0, which can
  * never equal PARAM_MAGIC, and audiod checks them before anything else.
  *
@@ -33,7 +33,7 @@ struct param_block {
 _Static_assert(sizeof(struct param_block) == 24,
                "param block must have no padding (24 B)");
 
-/* audiod's compiled-in default (plan.md C11): bypass off, -6 dBFS ceiling. */
+/* audiod's compiled-in default (ARCHIVE.md/plan.md C11): bypass off, -6 dBFS ceiling. */
 void param_default(struct param_block *p);
 
 /* 1 if magic/version match, bypass is 0 or 1, and ceiling_dbfs passes

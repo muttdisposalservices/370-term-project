@@ -1,4 +1,4 @@
-/* Crash-consistent record log (src/common/storelog.c, plan.md Mechanism D). Uses real
+/* Crash-consistent record log (src/common/storelog.c, ARCHIVE.md/plan.md Mechanism D). Uses real
  * files in a fresh mkdtemp directory under $TMPDIR (or /tmp), removed before
  * exit. Writer faults that a real filesystem won't produce on demand go
  * through storelog_io. */

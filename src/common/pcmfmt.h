@@ -1,4 +1,4 @@
-/* Sample-format conversion for audiod's RT loop (plan.md C16). hw_params
+/* Sample-format conversion for audiod's RT loop (ARCHIVE.md/plan.md C16). hw_params
  * negotiates one of these per PCM; audiod maps the snd_pcm_format_t to this
  * enum once per lock, so no ALSA header is needed here.
  *

@@ -7,13 +7,15 @@ window), samples liveness, RSS, fds and ctld's GET_METERS, injects one fault,
 then saves the journal for the window and checks it against the soak
 requirements: timestamped startup, heartbeat at least hourly (liveness, RSS,
 cumulative counts), the fault's detection / degradation / recovery, and an
-orderly end. Its own observations go to report.txt, kept apart from the
-journal.
+orderly end. It also fails on audiod xruns after startup (--xrun-max) and on
+any kernel RCU stall, from a separate kernel.log (ARCHIVE.md/BringUpNeeds.md §6-8). Its
+own observations go to report.txt, kept apart from the journal.
 
     sudo python3 tools/soakcheck.py --duration 3600                   (make soakcheck)
     sudo python3 tools/soakcheck.py --duration 172800 --out soak48    (the real run)
     sudo python3 tools/soakcheck.py --fault unplug --fault-at 600     (operator unplugs)
-    python3 tools/soakcheck.py --check-log soak48/journal.log         (offline, no root)
+    python3 tools/soakcheck.py --check-log soak48/journal.log \\
+        --check-kernel-log soak48/kernel.log                          (offline, no root)
 
 Heartbeat contract the daemons must log, at least every --hb-max seconds and
 within 60 s of each start:
@@ -56,6 +58,14 @@ PEER_BACK = "audiod back after"
 PEER_LEAD_S = 2   # the peer may log DOWN just before the fault line lands
 RECOVER = "mute state 2"                  # src/audio/main.c watchdog, LIVE
 STALL = "RT thread stalled"               # src/audio/main.c watchdog, the EMERG
+# Kernel RCU stall reports: "rcu_preempt self-detected stall on CPU" and
+# "rcu_preempt detected stalls on CPUs/tasks" (ARCHIVE.md/BringUpNeeds.md §6, §8). On
+# this kernel audiod's RT thread can starve rcuc/3 into one; unit journals
+# never carry it, so it is read from `journalctl -k`.
+KERNEL = "kernel"
+RCU_STALL_RE = re.compile(r"\brcu_\w+ (?:self-)?detected stalls?\b")
+RCU_WHO_RE = re.compile(r"\bCPU: \d+\b.*\bComm: \S+")
+XRUNS = "xruns"                           # audiod heartbeat counter
 
 HB_RE = re.compile(r"^heartbeat\b.*\buptime=(\d+)s?\b.*\brss_kb=(\d+)\b")
 KV_RE = re.compile(r"\b([A-Za-z_]\w*)=(\d+)\b")
@@ -120,6 +130,21 @@ def parse_journal(text, units):
                     if f"{name}.service" in msg:
                         out.append(Entry(ts, name, True, msg))
                         break
+    return out
+
+
+def parse_kernel(text):
+    """(ts, msg) for each kernel line of `journalctl -k -o short-iso-precise`."""
+    out = []
+    for raw in text.splitlines():
+        if raw.startswith("-- "):
+            continue
+        m = LINE_RE.match(raw)
+        if not m or m.group(2) != KERNEL:
+            continue
+        ts = parse_ts(m.group(1))
+        if ts is not None:
+            out.append((ts, m.group(4)))
     return out
 
 
@@ -307,11 +332,69 @@ def rss_trend(entries, units):
     return out
 
 
-def run_checks(entries, units, mode, hb_max, end, live=None):
+def check_kernel(kernel):
+    """kernel: parse_kernel() output, None if no kernel log was given, or a
+    string saying why it couldn't be read."""
+    if kernel is None:
+        return [(None, "kernel-rcu", "no kernel log (--check-kernel-log); RCU "
+                 "stalls not checked")]
+    if isinstance(kernel, str):
+        return [(False, "kernel-rcu", f"kernel log unavailable: {kernel}")]
+    stalls = [(ts, msg) for ts, msg in kernel if RCU_STALL_RE.search(msg)]
+    if not stalls:
+        return [(True, "kernel-rcu", f"no RCU stalls in {len(kernel)} kernel lines")]
+    first = stalls[0][0]
+    who = next((msg for ts, msg in kernel if ts >= first and RCU_WHO_RE.search(msg)),
+               None)
+    detail = f"{len(stalls)} RCU stall lines, first at {fmt_ts(first)}"
+    if who:
+        detail += f"; {RCU_WHO_RE.search(who).group(0)}"
+    return [(False, "kernel-rcu", detail)]
+
+
+def check_xruns(entries, units, xrun_max):
+    """audiod's heartbeat xruns= growth, per instance. Each start's counter
+    begins at 0, and startup xruns before its first heartbeat aren't counted;
+    a startup line, uptime going back or the counter dropping starts a new
+    instance."""
+    if FAULT_UNIT not in units:
+        return []
+    growth = worst = n = 0
+    instances = 0
+    prev = None
+    for e in entries:
+        if e.unit != FAULT_UNIT or e.systemd:
+            continue
+        if e.msg.startswith(STARTUP[FAULT_UNIT]):
+            prev = None
+            continue
+        h = heartbeat(e)
+        if not h or XRUNS not in h[2]:
+            continue
+        n += 1
+        if prev is None or h[0] < prev[0] or h[2][XRUNS] < prev[2][XRUNS]:
+            instances += 1
+        else:
+            d = h[2][XRUNS] - prev[2][XRUNS]
+            growth += d
+            worst = max(worst, d)
+        prev = h
+    if n == 0:
+        return [(False, "xruns", f"{FAULT_UNIT}: no heartbeat with {XRUNS}=")]
+    detail = (f"{FAULT_UNIT}: +{growth} after each start's first heartbeat "
+              f"({n} heartbeats, {instances} instance(s)), worst +{worst} between "
+              f"heartbeats; limit {xrun_max}")
+    return [(growth <= xrun_max, "xruns", detail)]
+
+
+def run_checks(entries, units, mode, hb_max, end, live=None, kernel=None,
+               xrun_max=0):
     res = check_startup(entries, units)
     res += check_heartbeat(entries, units, hb_max, end)
     res += check_fault(entries, units, mode, end)
     res += check_end(entries, units, mode, live)
+    res += check_xruns(entries, units, xrun_max)
+    res += check_kernel(kernel)
     return res
 
 
@@ -524,7 +607,7 @@ def report(path, args, soak, start_wall, res, trend):
 
 def live_run(args):
     if os.geteuid() != 0:
-        err("soakcheck: needs root (systemctl kill, ctld.sock is 0600 dspunit, "
+        err("soakcheck: needs root (systemctl kill, ctld.sock is 0660 dspunit, "
             "/proc/<pid>/fd); use sudo, or --check-log for a saved journal")
         return 2
     limit = args.fault_at + args.recover_timeout + \
@@ -576,6 +659,22 @@ def live_run(args):
         err(f"{jpath}: {e.strerror}")
         return 2
 
+    # Separate call: -k with -u would AND the matches and return nothing.
+    # Kept apart from journal.log, which holds only the units' own lines.
+    kpath = os.path.join(args.out, "kernel.log")
+    ktext = run(["journalctl", "--no-pager", "-o", "short-iso-precise", "-k",
+                 "--since", since], timeout=300)
+    if ktext is None:
+        kernel = "journalctl -k failed (see stderr)"
+    else:
+        try:
+            with open(kpath, "w") as f:
+                f.write(ktext)
+        except OSError as e:
+            err(f"{kpath}: {e.strerror}")
+            return 2
+        kernel = parse_kernel(ktext)
+
     entries = parse_journal(text, args.units)
     live = {
         "state": end_state,
@@ -584,7 +683,8 @@ def live_run(args):
         "faults": soak.faults,
         "interrupted": interrupted,
     }
-    res = run_checks(entries, args.units, args.fault, args.hb_max, end_wall, live)
+    res = run_checks(entries, args.units, args.fault, args.hb_max, end_wall, live,
+                     kernel, args.xrun_max)
     if args.fault != "none" and soak.faults == 0:
         res.append((False, "fault-inject", "no fault was injected"))
     if soak.failed_recovery:
@@ -599,7 +699,7 @@ def live_run(args):
         return 2
     for l in verdict_lines(res):
         print(l)
-    log(f"journal {jpath}, report {rpath}")
+    log(f"journal {jpath}, kernel {kpath}, report {rpath}")
     return 1 if any(ok is False for ok, _, _ in res) else 0
 
 
@@ -615,7 +715,16 @@ def check_log(args):
         err(f"{args.check_log}: no journal lines for {' '.join(args.units)} "
             f"(expected journalctl -o short-iso-precise)")
         return 2
-    res = run_checks(entries, args.units, args.fault, args.hb_max, entries[-1].ts)
+    kernel = None
+    if args.check_kernel_log:
+        try:
+            with open(args.check_kernel_log) as f:
+                kernel = parse_kernel(f.read())
+        except OSError as e:
+            err(f"{args.check_kernel_log}: {e.strerror}")
+            return 2
+    res = run_checks(entries, args.units, args.fault, args.hb_max, entries[-1].ts,
+                     kernel=kernel, xrun_max=args.xrun_max)
     for l in verdict_lines(res) + [f"-- {t}" for t in rss_trend(entries, args.units)]:
         print(l)
     log(f"{len(entries)} lines, {fmt_ts(entries[0].ts)} to {fmt_ts(entries[-1].ts)}")
@@ -650,6 +759,12 @@ def main():
                     help="output directory (default soak-<UTC time>)")
     ap.add_argument("--check-log", metavar="FILE",
                     help="only check a saved journalctl -o short-iso-precise log")
+    ap.add_argument("--check-kernel-log", metavar="FILE",
+                    help="with --check-log: a saved journalctl -k -o "
+                         "short-iso-precise log to check for RCU stalls")
+    ap.add_argument("--xrun-max", type=int, default=0, metavar="N",
+                    help="audiod xruns allowed after each start's first "
+                         "heartbeat (default 0, the soak target)")
     ap.add_argument("--bin-dir", metavar="DIR",
                     help="ignored: the run uses the installed systemd units")
     args = ap.parse_args()
@@ -659,6 +774,12 @@ def main():
     if min(args.duration, args.poll, args.hb_max) <= 0 or args.fault_at < 0 \
             or args.outage < 0 or args.recover_timeout < 0:
         err("soakcheck: durations must be positive")
+        return 2
+    if args.xrun_max < 0:
+        err("soakcheck: --xrun-max must be >= 0")
+        return 2
+    if args.check_kernel_log and not args.check_log:
+        err("soakcheck: --check-kernel-log needs --check-log")
         return 2
     if args.check_log:
         return check_log(args)

@@ -1,5 +1,5 @@
 /* EQ design: band gains in dB -> the 19 peaking biquads audiod runs
- * (biquad.h, ProposedStructure.md §3, §4). Graded analysis: all ours.
+ * (biquad.h, ARCHIVE.md/ProposedStructure.md §3, §4). Graded analysis: all ours.
  *
  * One peaking filter per band (RBJ "Audio EQ Cookbook" peaking EQ), centred
  * on the band's geometric centre: sqrt(lo * hi) of the xfer.h edges, so

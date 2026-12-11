@@ -1,6 +1,6 @@
 """ctld's line protocol, from ui's side (src/ctl/ctldproto.h).
 
-ui talks only to ctld's Unix socket and never maps shm (ProposedStructure.md
+ui talks only to ctld's Unix socket and never maps shm (ARCHIVE.md/ProposedStructure.md
 section 3). The parsers are pure and unit-tested. CtldConn holds the single
 asyncio connection; ctld serves many request lines per connection."""
 

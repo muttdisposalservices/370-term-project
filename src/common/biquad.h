@@ -1,5 +1,5 @@
 /* audiod's EQ: a cascade of EQ_BANDS float64 biquads on the Source channel
- * (ProposedStructure.md §3, plan.md C11).
+ * (ARCHIVE.md/ProposedStructure.md §3, ARCHIVE.md/plan.md C11).
  *
  * Coefficients are normalised to a0 = 1:
  *   y = b0 x + b1 x1 + b2 x2 - a1 y1 - a2 y2.

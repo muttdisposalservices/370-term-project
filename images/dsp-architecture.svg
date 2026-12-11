@@ -57,12 +57,12 @@
   <text x="230" y="165" class="s">C17 · src/audio/ · mlockall (process-wide)</text>
   <rect x="45" y="178" width="370" height="136" rx="4" class="slot"/>
   <text x="57" y="197" class="b">RT thread · self-pins SCHED_FIFO 80 (C) · core 3 (isolated)</text>
-  <text x="57" y="216">time-gated poll of the mmap hw ptr (B) · per 48-frame period:</text>
+  <text x="57" y="216">sleep → time-gated poll of the hw ptr (B) · per 48-frame period:</text>
   <text x="57" y="233">read L/R → 19 biquads (EQ) → limiter</text>
   <text x="57" y="250">→ DAC (same mono signal on L and R)</text>
   <text x="57" y="267">→ push raw L/R to ring · update status block</text>
   <text x="57" y="284">mute gate MUTED → FADING_IN → LIVE (zeros while muted)</text>
-  <text x="57" y="303" class="it">no malloc · no blocking syscalls · no logging</text>
+  <text x="57" y="303" class="it">no malloc · no logging · sleeps each period so rcuc/3 runs</text>
   <rect x="45" y="324" width="370" height="96" rx="4" class="slot"/>
   <text x="57" y="343" class="b">non-RT thread · SCHED_OTHER · cores 0-1 (not pinned)</text>
   <text x="57" y="361">WATCHDOG=1 <tspan class="agr">every 5 s</tspan>, only if the heartbeat advanced</text>
@@ -183,7 +183,7 @@
 
   <!-- ================= KERNEL ================= -->
   <rect x="30" y="500" width="1640" height="112" rx="6" fill="#2b2d31"/>
-  <text x="44" y="521" class="kh"><tspan font-weight="700" fill="#ffffff">kernel space</tspan> · PREEMPT_RT 6.12+ · isolcpus=3 nohz_full=3 rcu_nocbs=3 · all IRQs (incl. xHCI) on cores 0-1, none on core 3 · irqbalance off · governor = performance</text>
+  <text x="44" y="521" class="kh"><tspan font-weight="700" fill="#ffffff">kernel space</tspan> · PREEMPT_RT 6.12+ · isolcpus=3 (nohz_full/rcu_nocbs: ignored by this kernel) · all IRQs (incl. xHCI) on cores 0-1, none on core 3 · irqbalance off · governor = performance</text>
 
   <rect x="40" y="532" width="280" height="70" rx="4" class="kcell"/>
   <text x="180" y="554" class="kb">ALSA USB audio</text>
@@ -220,9 +220,9 @@
   <!-- ================= HARDWARE ================= -->
   <rect x="30" y="670" width="590" height="158" rx="6" class="hw"/>
   <text x="325" y="692" class="hb">Behringer UMC202HD</text>
-  <text x="325" y="710" class="hc">class-compliant USB 2.0 · MIDAS preamps · bus-powered · +48V: OFF</text>
+  <text x="325" y="710" class="hc">class-compliant USB 2.0 · MIDAS preamps · bus-powered · +48V: ON (input 2)</text>
   <text x="325" y="727" class="hc">Input 1 (combo XLR/TRS): line = Source ← mixing desk</text>
-  <text x="325" y="744" class="hc">Input 2 (combo XLR/TRS): mic preamp ≈ 50-60 dB = System ← dynamic mic (needs no +48V)</text>
+  <text x="325" y="744" class="hc">Input 2 (combo XLR/TRS): mic preamp ≈ 50-60 dB = System ← AT2020 condenser mic (+48V)</text>
   <text x="325" y="761" class="hc">Output L/R (balanced 1/4" TRS, not XLR) → TRS→XLR adapters → PA / speakers</text>
   <text x="325" y="778" class="hc it">internal ADC/DAC share one clock — Source/System stay sample-aligned</text>
   <text x="325" y="795" class="hc it">implicit feedback: playback follows capture's clock, so capture starts first</text>

@@ -21,6 +21,11 @@ uint64_t pace_poll_from(const struct pace *p) {
     return p->anchor_ns + p->period_ns - PACE_MARGIN_NS;
 }
 
+uint64_t pace_sleep_until(const struct pace *p) {
+    uint64_t w = pace_poll_from(p);
+    return w > PACE_WAKE_NS ? w - PACE_WAKE_NS : 0;
+}
+
 void pace_reanchor(struct pace *p, uint64_t now_ns, uint64_t avail) {
     uint64_t back = 0;
     if (avail > p->period_frames) {

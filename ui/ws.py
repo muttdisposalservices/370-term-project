@@ -1,7 +1,7 @@
 """A minimal RFC 6455 WebSocket, server side only, on asyncio streams.
 
 Stdlib only: the Pi has no websocket package, and apt is out once the
-firewall is up (ProposedStructure.md section 2). ui needs only small text
+firewall is up (ARCHIVE.md/ProposedStructure.md section 2). ui needs only small text
 frames. So, by design:
   - no fragmentation (FIN=0 or a continuation frame closes with 1003);
   - no extensions or subprotocols;

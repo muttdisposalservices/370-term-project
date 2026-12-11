@@ -1,4 +1,4 @@
-/* The ctld -> audiod param block (src/common/param.c, resolved_issues.md C11). */
+/* The ctld -> audiod param block (src/common/param.c, ARCHIVE.md/resolved_issues.md C11). */
 #include "test.h"
 #include "param.h"
 
@@ -18,7 +18,7 @@ static void test_default(void) {
 /* A zeroed slot -- tbuf_init's starting state, and what a never-published
  * slot looks like -- must be rejected, even though bypass=0 and
  * ceiling_dbfs=0 are each individually valid values. This is the whole
- * point of the magic/version fields (resolved_issues.md C11). */
+ * point of the magic/version fields (ARCHIVE.md/resolved_issues.md C11). */
 static void test_zeroed_slot_rejected(void) {
     struct param_block p;
 

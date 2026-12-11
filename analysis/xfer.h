@@ -1,6 +1,6 @@
 /* Transfer function H(f) = System / Source, reduced to the EQ's 19
- * third-octave bands (ProposedStructure.md §3, §4, §7.1). This is graded
- * analysis: all ours, on our own FFT (plan.md F5).
+ * third-octave bands (ARCHIVE.md/ProposedStructure.md §3, §4, §7.1). This is graded
+ * analysis: all ours, on our own FFT (ARCHIVE.md/plan.md F5).
  *
  * The caller passes time-aligned windows: System over the newest n frames
  * and Source delayed by the measured delay (GCC-PHAT, gccphat.h). Comparing

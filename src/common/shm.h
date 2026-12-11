@@ -1,4 +1,4 @@
-/* POSIX shm segment lifecycle (resolved_issues.md C12). audiod is the only
+/* POSIX shm segment lifecycle (ARCHIVE.md/resolved_issues.md C12). audiod is the only
  * creator: shm_seg_create maps a segment at exactly the expected size and,
  * if what is there can't be used (wrong size, not a regular file, can't be
  * opened read-write), unlinks it and creates a fresh one. A bad header
@@ -11,7 +11,7 @@
  *
  * Not RT-safe: every call makes syscalls. The fd is closed once mapped, so
  * nothing is left open across a restart. Segments are never unlinked on
- * exit: they outlive any one process (ProposedStructure.md §5). */
+ * exit: they outlive any one process (ARCHIVE.md/ProposedStructure.md §5). */
 #ifndef SHM_H
 #define SHM_H
 
@@ -24,7 +24,7 @@
 #define SHM_PARAM_NAME  "/dspunit-param"
 #define SHM_STATUS_NAME "/dspunit-status"
 
-/* Ring shape (ProposedStructure.md §3): interleaved (Source, System)
+/* Ring shape (ARCHIVE.md/ProposedStructure.md §3): interleaved (Source, System)
  * float32 frames, 2^17 long (~1.37 s at 96 kHz). audiod and analyzerd must
  * agree, so both take it from here. */
 #define SHM_RING_CAP_FRAMES (1u << 17)

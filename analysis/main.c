@@ -1,5 +1,5 @@
-/* analyzerd: Source-vs-System analysis daemon (ProposedStructure.md §3,
- * §4, plan.md F6, F10 (analyzerd), Mechanism D).
+/* analyzerd: Source-vs-System analysis daemon (ARCHIVE.md/ProposedStructure.md §3,
+ * §4, ARCHIVE.md/plan.md F6, F10 (analyzerd), Mechanism D).
  *
  * Glue only: the estimator (gccphat.c) and the summary (summary.c) are
  * pure and tested. This file owns the ring attachment, the analysis
@@ -31,7 +31,7 @@
  * change resets the window and H(f) and drops the next
  * AZ_BYPASS_SETTLE_HOPS hops, which may still hold the other state.
  *
- * Exit codes are plan.md F10 (analyzerd), analyzerd_exit.h. */
+ * Exit codes are ARCHIVE.md/plan.md F10 (analyzerd), analyzerd_exit.h. */
 #define _GNU_SOURCE
 
 #include <errno.h>
@@ -233,7 +233,7 @@ static void peer_restarted(uint64_t now) {
 }
 
 /* ===================================================================== */
-/* Storage log (plan.md Mechanism D): never fatal                        */
+/* Storage log (ARCHIVE.md/plan.md Mechanism D): never fatal                        */
 /* ===================================================================== */
 
 static void store_open(uint64_t now) {
@@ -301,7 +301,7 @@ static void store_record(uint64_t now) {
 }
 
 /* ===================================================================== */
-/* EQ coefficient block (ProposedStructure.md §3): we are its producer   */
+/* EQ coefficient block (ARCHIVE.md/ProposedStructure.md §3): we are its producer   */
 /* ===================================================================== */
 
 static void coeff_detach(void) {

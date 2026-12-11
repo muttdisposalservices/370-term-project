@@ -1,6 +1,6 @@
-/* GCC-PHAT delay estimation between Source and System (ProposedStructure.md
+/* GCC-PHAT delay estimation between Source and System (ARCHIVE.md/ProposedStructure.md
  * §3, §4, §7.1). This is the graded analysis: all ours,
- * on our own FFT (plan.md F5).
+ * on our own FFT (ARCHIVE.md/plan.md F5).
  *
  * Each update takes one window of n interleaved (Source, System) frames,
  * Hann-windows both channels and transforms them. The cross spectrum

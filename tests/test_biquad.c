@@ -1,4 +1,4 @@
-/* EQ biquad cascade (src/common/biquad.c, plan.md C11). */
+/* EQ biquad cascade (src/common/biquad.c, ARCHIVE.md/plan.md C11). */
 #include "test.h"
 #include "biquad.h"
 #include "fft.h"

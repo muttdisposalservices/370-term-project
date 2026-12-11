@@ -1,4 +1,4 @@
-/* Single-writer seqlock in shared memory (resolved_issues.md C10). audiod writes
+/* Single-writer seqlock in shared memory (ARCHIVE.md/resolved_issues.md C10). audiod writes
  * the status block every period and never waits; ctld and audiod's
  * watchdog thread read it and retry if a write overlapped their copy.
  *
