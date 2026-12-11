@@ -1,0 +1,690 @@
+# DSP unit: proposed OS structure (walkthrough)
+
+## Context
+This is a walkthrough of how the OS and software are laid out on the Pi 5 for the
+Source-vs-System correcting processor, using the listed parts. A Makefile, `src/`, `os/`
+and `systemd/` now exist alongside PROBLEM.md, Components.md and CLAUDE.md; this remains a
+design proposal for anything not yet implemented (CLAUDE.md: multi-file work is planned
+first).
+
+## 1. Signal path and clock domain (hardware → kernel)
+*(Revised: the custom ADC/DAC board below was folded into a single off-the-shelf USB
+interface, now decided as the Behringer UMC202HD -- see Components.md, images/Schematic.svg and
+rework.md for how that decision was reached.)*
+```
+Desk ─► UMC202HD input 1 (combo XLR/TRS, line) ──┐
+                                                  ├─► internal ADC (L=Source, R=System) ─USB─► Pi 5 (xHCI host)
+Mic  ─► UMC202HD input 2 (combo XLR/TRS, MIDAS preamp) ┘                                         │
+                                                                                                  ▼
+          TRS→XLR adapter cables ◄── UMC202HD internal DAC ◄──USB isochronous OUT── audiod
+```
+- **One stereo ADC for both sensors, now inside the UMC202HD.** Source and System are sampled
+  on the same clock edge inside the interface, so the two channels can never drift apart,
+  and no delay is introduced by the *sampling* step itself. The System mic, however, hears
+  the *processed output* coming back out of the room, not the raw Source signal, so the
+  measured lag between the two channels is one total delay: the output-path latency
+  (audiod + USB + converters, ≈6-8 ms unverified planning range -- see §4) plus the room's
+  acoustic travel time (≈10-100 ms at ~343 m/s).
+- **Clock topology:** the UMC202HD's internal ADC/DAC share one clock, entirely internal to
+  the interface and not Pi-configurable. The Pi only sees the negotiated result over USB
+  Audio Class 2.0 (isochronous IN/OUT), handled by `snd-usb-audio`, not by a kernel clock we
+  own. Sample rate is negotiated up to the interface's 192 kHz ceiling; target 96 kHz
+  (VERIFY against the device).
+- **Kernel side:** no device-tree overlay, no I2S, no vendor driver. `snd-usb-audio` (stock
+  driver) enumerates the UMC202HD as one ALSA card with 2 capture channels and 2 playback
+  channels over USB.
+- **Capture/playback linkage.** `snd-usb-audio` exposes capture and playback as separate
+  ALSA PCMs, and the UMC202HD uses implicit feedback: by USB Audio Class 2.0's definition
+  of that mode, the playback (OUT) endpoint's rate is derived by the host from the
+  capture (IN) endpoint's packet pattern, so playback cannot lock onto a timing reference
+  that isn't running yet. Start sequence is therefore forced, not a free choice: open and
+  `snd_pcm_prepare` both PCMs, start capture, let it run long enough to establish a stable
+  pattern, then start playback (VERIFY the settle time on hardware). A simultaneous
+  `snd_pcm_link()`-style trigger isn't appropriate here for the same reason. **Any xrun
+  in either direction stops and relocks both streams** through this same sequence --
+  a capture xrun destroys playback's clock reference outright, and a playback-only xrun
+  is handled the same way for one code path, even though capture itself was unaffected
+  (see §5).
+- **Known quirk:** a one-time "clock source N is not valid" dmesg line at USB probe, tied to
+  implicit-feedback-mode support on the UMC 202/204/404 HD series. Fixed upstream around
+  kernel 5.19+ and reported harmless once that fix is present. Since §2 already requires a
+  6.12+ RT kernel, this is effectively closed; it's listed for completeness, not as an open
+  risk.
+
+## 2. Base OS configuration
+Everything in this section is versioned under `os/` and `systemd/` and installed by
+`make deploy`. Nothing is hand-edited on the Pi.
+- Raspberry Pi OS Lite (64-bit) with the **PREEMPT_RT** kernel (mainline RT, 6.12+).
+  PREEMPT_RT is a build-time option, so it has to come from a kernel package, not a setting.
+  - Install the prebuilt RT kernel from apt. Forum reports give `linux-image-rpi-v8-rt`
+    (labelled experimental, boots on Pi 5). Confirm the exact name with
+    `apt search linux-image-rpi` on the Pi before recording it here.
+  - `apt-mark hold` the RT kernel package so `apt upgrade` can't swap it out during
+    development or the 48 h soak. Release the hold only on purpose, then re-verify.
+  - After every deploy, check `/sys/kernel/realtime` = 1 and `uname -v` shows
+    `PREEMPT_RT`. This catches a deploy where the Pi silently boots a non-RT kernel.
+  - Confirm the benefit by measurement: `cyclictest` worst-case latency on core 3 under
+    load must sit well below the ~0.67 ms period (target < 100 µs). Forum reports show
+    no gain in some setups, so don't assume one.
+  - Fallback if no usable package exists: build the Pi kernel with
+    `bcm2712_rt_defconfig` (RT is in the source tree since 6.12, so no patches are
+    needed), with the build notes in `os/kernel/`.
+- Cmdline `isolcpus=3 nohz_full=3 rcu_nocbs=3` (`os/cmdline.txt`). Core 3 belongs to the
+  audio thread only.
+- **DECIDED (2026-10-28): no IRQ is pinned to core 3, including the xHCI one.** An
+  earlier draft pinned the USB xHCI completion IRQ to core 3 on the theory that it needed
+  to be near the RT thread it updates. It doesn't: audiod no longer blocks on it (it polls
+  the mmap hw pointer in memory, mechanism B below), and a hardirq write is visible across
+  cores via cache coherence in well under a period. Co-locating it would instead be a
+  self-inflicted jitter source -- a hardirq preempts even `SCHED_FIFO`, and this one fires
+  on every USB completion (2000/s, i.e. every 0.5 ms, the RT loop's own period), directly
+  against "core 3 belongs to the audio thread only." It would also have required pinning
+  one device's endpoints independently of the rest of the shared RP1 xHCI controller's
+  IRQ, which the controller doesn't support. So the xHCI completion IRQ gets no special
+  case: it moves to cores 0-1 along with every other IRQ, and `irqbalance` is disabled so
+  nothing drifts back onto core 3. Whether RP1's PCIe-MSI IRQs accept an affinity change
+  at all is a **VERIFY** that already applied to "every other IRQ" generically, not a new
+  risk this decision introduces. Set the CPU governor to `performance` so
+  frequency-scaling transitions can't add latency. Both are done by `os/rt-tune.sh`, a
+  shell script (Python is not allowed outside `tools/`/`ui/`). It runs from the
+  `systemd/rt-tune.service` oneshot, which is ordered before audiod. The Pi's active
+  cooler (Components.md) keeps full clock from thermal throttling during the 48 h soak.
+- **The RT loop paces itself by polling, not blocking (mechanism B).** Each period audiod
+  busy-reads the ALSA mmap control page's hw pointer directly in memory instead of calling
+  `poll()`/`snd_pcm_wait()`, so there's no scheduler wakeup round-trip. Core 3 is isolated
+  for audiod alone, so there's no other work the CPU time freed by blocking could go to;
+  polling spends that time on tighter, more deterministic period-boundary detection
+  instead. The xHCI completion IRQ, which now runs on cores 0-1, not core 3 (above),
+  still fires on every USB completion -- it just updates the hw pointer that the spin
+  loop reads, rather than waking a sleeping thread. Since audiod never waits on it, it
+  doesn't need to share a core with the thread it updates.
+- systemd is the **supervisor**. Each daemon is `Type=notify` with `WatchdogSec=10` and
+  `Restart=on-failure`, and sends `WATCHDOG=1` every 5 s (half the interval). This covers
+  the CLAUDE.md requirement of a heartbeat within 60 s and clean exit codes. For
+  single-threaded daemons (analyzerd, ctld), scheduling setup goes in the unit files
+  (`CPUAffinity=`, `CPUSchedulingPolicy=fifo`, `CPUSchedulingPriority=`), not in code.
+  audiod's unit sets only `LimitMEMLOCK=infinity` (for `mlockall`) -- no
+  `CPUAffinity=`/`CPUSchedulingPolicy=`, see below for why. Open every fd with
+  `O_CLOEXEC` so restarts don't leave orphaned fds.
+- **audiod's watchdog ping comes from a non-RT thread**, because `sd_notify` can block and
+  the RT loop makes no blocking syscalls (it still makes non-blocking ones, e.g. the ALSA
+  mmap ioctls). That thread sends `WATCHDOG=1` only if the status-block
+  heartbeat counter has advanced since its last check, so a stuck RT loop still trips the
+  watchdog.
+  - **DECIDED (2026-10-28): audiod's RT thread pins itself in code; nothing demotes the
+    non-RT thread.** A unit-file `CPUAffinity=`/`CPUSchedulingPolicy=fifo` would apply to
+    the whole process at `exec`, and every subsequently `pthread_create`'d thread inherits
+    that as its default -- systemd has no syntax to target one thread of a multi-threaded
+    process. Setting it at the unit level would therefore leave the watchdog/logging
+    thread at SCHED_FIFO 80 on core 3 unless it remembered to demote itself, which is the
+    dangerous default to ship: a forgotten demotion silently puts a thread that does
+    blocking journald writes on the one core `isolcpus=3 nohz_full=3 rcu_nocbs=3` is
+    supposed to reserve for the RT loop alone, and the failure only shows up as rare
+    jitter during the soak, not as an obvious startup error.
+    Instead, audiod's RT thread calls `pthread_setschedparam(SCHED_FIFO, 80)` and
+    `pthread_setaffinity_np()` (core 3) **on itself** right after it starts. The
+    watchdog/logging thread gets no special treatment: it stays at the default
+    `SCHED_OTHER` and default affinity, and since `isolcpus=3` already removes core 3 from
+    the kernel's general scheduling domain, an unaffined thread won't land there on its
+    own. If a third thread is ever added, it's safe by default without anyone having to
+    remember to demote it. `mlockall()` is process-wide, so which thread calls it doesn't
+    matter and stays unaffected by this split.
+- No outbound networking (graded boundary, CLAUDE.md), **for the deployed product.**
+  `os/nftables.conf` accepts inbound traffic only from the LAN subnet, and only to two
+  ports: the UI port and SSH. SSH is there for `make deploy` and is key-only
+  (`PasswordAuthentication no`, set in `os/sshd_config.d/`). Replies on those connections
+  are allowed. Everything else, inbound or outbound, is dropped: no NTP, mDNS or DNS, and
+  the Pi never starts a connection. Logs use monotonic timestamps, and the Pi is addressed
+  by its LAN IP.
+  - **DECIDED (2026-10-28): apt happens once during bring-up, before this firewall is
+    ever loaded; `make deploy` never installs packages.** The RT kernel (above) comes from
+    apt, which needs outbound HTTP(S) and DNS -- exactly what this firewall drops. The
+    graded "no network calls" rule (CLAUDE.md) is about the running *product*, not the
+    one-time step that puts an OS and RT kernel on the SD card before the product exists.
+    Sequencing is forced by the Makefile itself: `make deploy` is copy-only
+    (`Makefile:230-260`) and its printed install steps never touch apt, so by construction
+    the RT kernel has to already be on the Pi before `make deploy`/`nftables` enter the
+    picture at all. In order: flash Raspberry Pi OS Lite, boot it on an open network,
+    `apt update && apt install` the RT kernel package and `apt-mark hold` it (both
+    one-time, over that normal unfirewalled connection), *then* run `make deploy` and
+    enable `os/nftables.conf` (the Makefile's own printed steps already warn to keep a
+    console session open before that, since a bad rule can lock out the only SSH path --
+    see `os/VERIFY.md`). If the RT kernel package is ever swapped later, repeat the same
+    bootstrap -- unhold, update, re-hold -- before the firewall is (re-)enabled, then
+    re-run the Verification checklist below.
+
+## 3. Processes (the "multi-process" mechanism)
+
+| Process | Lang / dir | Sched / core | Job |
+|---|---|---|---|
+| **audiod** | C17, `src/audio/` | RT thread: SCHED_FIFO 80, core 3 (self-pinned in code, §2); non-RT thread: SCHED_OTHER, cores 0-1 (default affinity, not pinned); `mlockall` (process-wide) | ALSA `hw:` mmap full-duplex loop, paced by polling the mmap hw pointer each period (mechanism B) rather than blocking in `poll()`/`snd_pcm_wait()`. Per period it reads L/R, applies the current EQ biquads (19 × 1/3-octave, float64) and dynamics (comp/gate/**limiter**) to Source, writes to the DAC, and pushes raw L/R into the analysis ring. No malloc, no syscalls that block, no logging in the loop. |
+| **analyzerd** | C17, `analysis/` | SCHED_OTHER (or FIFO 10), core 2 | Reads the ring and estimates the acoustic delay between Source and System (cross-correlation / GCC-PHAT). It then computes the smoothed transfer function H(f) = System/Source and derives *bounded* EQ corrections. These are published as a new coefficient set. Analysis uses a 32768-point FFT with a hop of 8192 (341 ms window, 2.9 Hz bins, ≈ 11.7 analyses/s). This is the graded "intelligence" and is all our code. |
+| **ctld** | C17, `src/ctl/` | SCHED_OTHER, cores 0-1 | Control plane on a Unix domain socket: presets, limits, bypass, meters. It translates UI requests into parameter writes and is the only producer of the param block. It samples the status block at 20 Hz and serves meters to the ui. Always a separate daemon from the UI: the UI is Python and never maps shm, ctld is the sole producer of the shm param block, and CLAUDE.md keeps graded mechanisms out of Python. |
+| **ui** | Python, `ui/` | cores 0-1 | LAN web interface. It talks only to ctld's socket and never maps shm. It pushes meters to the browser over a WebSocket at 20 Hz. **No graded mechanism lives here.** |
+
+### IPC (all in shared memory via `shm_open`, mapped once at start)
+- **audiod → analyzerd:** a lock-free SPSC ring of interleaved (Source, System) float32
+  frames, 2^17 frames long (1 MiB, ≈ 1.37 s: one FFT window plus the 100 ms delay search
+  plus analyzer jitter). audiod pushes 48 frames (384 B) per period at 2000 periods/s,
+  i.e. 768 KB/s (target period size -- see §3 data-flow rates, 96 frames as fallback).
+  If the analyzer falls behind, the *reader* drops frames and counts them. audiod never
+  waits, which keeps the no-drop guarantee intact on the audio path. audiod stores a
+  `claim` counter before writing each chunk and a `commit` counter after it. The reader
+  copies frames below `commit`, then re-checks `claim`: if the writer has reached its
+  frames, even mid-chunk, the copy is discarded (`src/common/ring.c`, resolved_issues.md C9).
+- **analyzerd → audiod:** a **triple-buffered** coefficient block (19 biquads × 5
+  float64 coefficients = 760 B; ≤ 1.5 KB/s at the maximum publish rate). analyzerd
+  publishes only when an estimate passes its gates (Source loud enough, coherence high
+  enough, change big enough), and never more than about once every 0.5–1 s. Each side
+  privately owns one slot, and a shared atomic word names the third (the "middle") plus a
+  fresh flag and a generation (`src/common/tbuf.c`, issues.md C8). To publish, analyzerd
+  fills its own slot and swaps it into the middle with the flag set. audiod loads the word
+  once at the start of each period. Only if the flag is set does it swap its slot for the
+  middle and copy the new coefficients into private state. It then ramps from the old to the
+  new coefficients over that period using only private copies, so it never holds a second
+  slot. analyzerd therefore always has a slot of its own to write.
+- **ctld → audiod:** a second **triple-buffered** param block (bypass, limits, presets,
+  dynamics) with ctld as its only producer. A triple buffer allows only one writer, so
+  ctld can't share analyzerd's coefficient block. audiod loads both indices once per
+  period, so reading stays wait-free. ctld publishes on change, capped at 50/s. Bypass and
+  limits keep working while analyzerd is down.
+- **audiod → ctld:** a meter/status block (peaks, gain reduction, xrun count, heartbeat
+  counter). audiod writes it every period (2000/s target) and ctld samples it at 20 Hz.
+  A single-writer seqlock (`src/common/seqlock.h`) protects it from torn reads. Its
+  other reader is audiod's own watchdog thread. soakcheck reads status through ctld's
+  socket, not shm (resolved_issues.md C10).
+
+### Data-flow rates (decided 2026-10-26, fs = 96 kHz)
+| Flow | Rate |
+|---|---|
+| UMC202HD's internal ADC/DAC clock (shared inside the box) | fixed by the hardware, not Pi-configurable |
+| Pi 5 (RP1 xHCI host) ↔ UMC202HD enumeration (USB Audio Class 2.0, `snd-usb-audio`) | at boot / hotplug |
+| UMC202HD → Pi 5, capture (L = Source, R = System) | USB isochronous IN, 96 kHz (VERIFY against UMC202HD) |
+| Pi 5 → UMC202HD, playback (mono on L + R) | USB isochronous OUT, same rate as capture |
+| RP1 xHCI host ↔ ALSA mmap buffer ↔ audiod | rate set by ALSA period/buffer config (VERIFY round-trip via loopback) |
+| RP1 xHCI completion IRQ (cores 0-1, not core 3) → updates ALSA hw pointer (audiod polls it, never blocks) | rate set by period size (VERIFY in `/proc/interrupts`) |
+| audiod RT loop | target: 48 frames = 0.5 ms, 2000 periods/s (96 frames = 1 ms, 1000 periods/s fallback if snd-usb-audio rejects 48 -- VERIFY against its minimum period, `snd_pcm_hw_params_get_period_size_min`; issues.md H1) |
+| audiod → SPSC ring | 2000 pushes/s × 384 B = 768 KB/s |
+| ring → analyzerd | ≈ 11.7 analyses/s (hop 8192) |
+| analyzerd → coeff triple buffer | ≤ 1–2 publishes/s, 760 B each, gated |
+| ctld → param triple buffer | event-driven, capped at 50/s |
+| audiod → status block | 2000 writes/s target |
+| status block → ctld → Unix socket → ui | 20 Hz |
+| ui ↔ LAN browser | WebSocket push 20 Hz (a few KB/s); control requests at human rate |
+| every daemon → systemd `WATCHDOG=1` | every 5 s (`WatchdogSec=10`) |
+| audiod non-RT thread → journald | event-driven (xruns etc.), target 0 during the 48 h soak |
+| audiod → UMC202HD DAC via ALSA playback buffer (silence, software mute) | on events: silence at teardown/startup, no GPIO mute pin |
+
+## 4. Why this layout addresses "The risk" (latency)
+- **Output latency is dominated by audiod, but not only by audiod.** The total is ADC
+  filter delay + USB isochronous buffering (interface + host queue) + period size ×
+  periods + DAC filter delay. audiod's own share, at 96 kHz with 48-frame periods × 2
+  (target; 96 frames as fallback -- see §3), is about 1.0 ms. The USB + converter share is
+  not audiod's to control and has not been measured on our Pi/kernel/config. Third-party
+  measurements of this same interface give a planning range, not a number for our setup:
+  a Linux/JACK test (44.1 kHz, 64-frame period × 2) reported output-only latency of
+  6.3-7.7 ms, and a Windows test reported ~8 ms total processing latency -- different OS,
+  driver, and buffer settings than ours, and shrinking the buffer made the Windows figure
+  *worse* (8 ms → 12 ms), a reminder that smaller periods don't guarantee lower end-to-end
+  latency once USB/driver buffering dominates. Treat **≈6-8 ms total output-path latency**
+  as an unverified planning range until the DAC→ADC loopback measurement in Verification
+  gives a real number for this hardware and kernel.
+- The analysis path can be slow, around 100s of ms, without hurting latency. The mic is
+  physically 10-100 ms "late" anyway, because sound travels about 343 m/s through the room.
+  Correction is a slow closed loop over seconds, not per-sample.
+- **No delay is added to the output.** The analyzer measures one total delay
+  (audiod + converters + air) and delays its *own copy* of Source by that amount before
+  comparing it with the mic. A deliberate speaker-alignment delay would be a user setting,
+  not compensation. If a lookahead limiter is used, its lookahead counts against the
+  latency budget, so keep it at ≤1 ms or leave it out.
+- Slow adaptation is a requirement, not just tolerated. The mic hears the system, so the
+  EQ loop is a feedback loop. Keep it stable with heavy time smoothing, frequency smoothing
+  (≈1/3-octave), a cap on boost (prefer cuts), and a freeze when the Source level is too
+  low or too uncorrelated to trust.
+
+## 5. Failure behaviour (soak-test relevant)
+- **analyzerd dies:** audiod keeps running on the last-good coefficients and systemd
+  restarts the analyzer. Audio is unaffected.
+- **audiod dies:** no GPIO mute pin exists on the UMC202HD, so audiod mutes by writing
+  silence to the ALSA playback buffer before teardown, and stays muted until its first
+  good period after restart. This protects drivers from pops and DC without a hardware
+  mute line. **Known gap:** this only covers a clean exit path -- if audiod hangs rather
+  than exiting, nothing writes silence until systemd's watchdog kills and restarts it.
+- **xrun:** detect it via `snd_pcm_status` on either PCM, count it in the status block,
+  and log from a non-RT thread. Recovery stops and relocks **both** capture and playback
+  through the start sequence in §1 (`snd_pcm_prepare` both, start capture, let it settle,
+  start playback), even when only one direction actually underran -- one restart path,
+  no reliance on independently recovering a playback-only xrun while capture keeps
+  streaming. The 48 h soak should show zero xruns.
+- The limiter is in audiod, at sample accuracy, after EQ. Protection never depends on the
+  analyzer being alive.
+- **Restart policy:** errors fall into two classes.
+  - *Recoverable* errors are handled in-process and only counted: xrun, a dropped ring
+    frame, a rejected estimate.
+  - *Unrecoverable* errors (device lost, repeated recovery failures, corrupt shm) go
+    through this sequence: log, mute, goto-cleanup, exit with a distinct nonzero code.
+    systemd then restarts the daemon (`Restart=on-failure`, short `RestartSec`).
+    `StartLimitBurst` stops restart storms, and `RestartPreventExitStatus` covers config
+    errors, where restarting won't help. A process that hangs misses its watchdog ping and
+    gets killed and restarted the same way.
+- The shm segments (`/dev/shm`) outlive any one process, so a restarted audiod reattaches
+  and checks the segment's magic/version. It then resumes on the last-good coefficients
+  instead of coming back flat. A generation counter in the ring header tells analyzerd that
+  audiod restarted (`ring_read` returns `-ESTALE`), so it resets its delay estimate.
+
+## 6. Proposed repo layout
+```
+Makefile           # make / test / asan / memcheck / soakcheck / deploy (installs os/, systemd/)
+src/common/        # shm ring, triple buffer, seqlock, logging, sd_notify wrapper
+src/audio/         # audiod
+src/ctl/           # ctld
+analysis/          # analyzerd: delay est., transfer fn, EQ solver (graded)
+ui/                # Python LAN UI (non-graded)
+tools/             # Python capture/plot helpers (non-graded)
+os/                # cmdline.txt, config.txt fragments, nftables.conf, sshd_config.d/, rt-tune.sh, kernel/ (fallback build notes only)
+systemd/           # unit files, incl. rt-tune.service oneshot
+tests/             # unit tests (biquads, ring, delay estimator) on recorded/synthetic WAVs
+```
+
+## 7. Hardware decisions (resolved 2026-10-16, revised for the UMC202HD) and follow-ups
+1. **Dynamic mic, no phantom power.** A dynamic mic is not flat. Most have a presence peak
+   and a low-frequency rolloff, and their output is low, so the UMC202HD's input 2 MIDAS
+   preamp is run at roughly 50–60 dB of gain. analyzerd needs three things to cope:
+   - an inverse mic-response curve, a small table taken from the mic's published response
+   - a limited band where corrections are trusted, roughly 100 Hz–8 kHz
+   - a coherence gate, so the preamp noise floor is never "corrected".
+2. **Power and analog gain staging are now internal to the UMC202HD.** The custom board's
+   supply-rail problems (Pi 5 V → preamp/ADC analog VCC filtering, the split-supply need
+   for a mic preamp, the 3.3 V LDO dropout issue) no longer apply -- they were specific to
+   the THAT1512/PCM1808/MCP1700 parts, which are removed (see Components.md). The
+   UMC202HD is bus-powered and self-contained.
+3. **Stereo out: ADC's two channels are already used (L=Source, R=mic), so Source stays
+   mono on the way out too.** **Decided:** audiod writes the same processed mono signal
+   to both output channels. One correction curve serves both speakers, which matches
+   having a single mic. This decision is unchanged by the UMC202HD swap -- it's a
+   software choice, not a hardware one.
+
+## Verification (once implementation starts)
+- `aplay -l`/`arecord -l` show the card; a loopback test (DAC → ADC) measures
+  round-trip latency with an impulse.
+- `cyclictest -a 3 -p 90` under `stress-ng` load on cores 0-2 confirms the RT
+  isolation before audio work begins.
+- After `make deploy`, `/sys/kernel/realtime` reads 1, `apt-mark showhold` lists the RT
+  kernel, and `/proc/cmdline`, `/proc/interrupts` (USB xHCI IRQ count rising only on
+  CPU0/1, never CPU3), `scaling_governor` and `nft list ruleset` match the files in
+  `os/`. From the LAN,
+  the UI port and key-based SSH answer, password SSH is rejected, and every other port is
+  refused or times out. From off the LAN subnet, SSH is refused too. An
+  outbound probe from the Pi (e.g. `curl` to an external host) fails.
+- `make test`, `make asan` and `make memcheck` pass. `make soakcheck` reports 0 xruns
+  and a watchdog heartbeat for every daemon.
+========
+# Resolved issues (moved from issues.md, 2026-10-28)
+
+History only. Nothing here needs action.
+- **Sections A, B and E** were fixed in 0cc5520 ("fix issues A B E and part of C") and
+  c882d91 ("fix c5-c7 issues"). This was checked by re-grepping each stale phrase across
+  ProposedStructure.md, rework.md, Components.md and both SVGs; only the corrected
+  wording remains.
+- **C1-C7** were decided. Their original text is kept below. The decisions are restated
+  as plan entries in [plan.md](plan.md), and the hardware checks they leave behind are
+  tracked in [issues.md](issues.md).
+- **C8** was decided and implemented on 2026-10-29. Aaron's review of it is tracked in
+  issues.md.
+- **C9** was decided and implemented on 2026-10-29. Only Hazel's daemons use the ring, so
+  nothing is left in issues.md.
+- **C10** was decided and implemented on 2026-10-29. Aaron's review of it is tracked in
+  issues.md.
+- **Hazel's stale-text items** (issues.md §7) were fixed on 2026-10-29. Aaron's stale-text
+  items are still tracked in issues.md.
+
+Line references (`:NN`, `dsp:NN`) point at the files as they were when each issue was
+written, so they no longer match the current files.
+
+**Recheck (2026-10-28, after images/dsp-architecture.svg/.png were restored):**
+- **No longer an issue:** the deleted-file part of B7. The restored images are identical to
+  the committed versions.
+- **Unchanged:** ProposedStructure.md, rework.md, Components.md and images/Schematic.svg.
+  Every other issue below is still present.
+- **New evidence in dsp-architecture.svg:** the SVG adds support to A1, A4, B9, B11, B13,
+  C3, C5 and C6 (cited inline as `dsp:`) and has some problems of its own (section E).
+
+**Recheck 2 (2026-10-28, after 0cc5520 and c882d91):** all of sections A, B and E are
+resolved.
+
+---
+
+## A. Stale content from the removed I2S board (definite inconsistencies). RESOLVED (0cc5520)
+
+1. **The data-flow rate table still describes the I2S hardware**
+   (ProposedStructure.md:111-115). It has rows for the 24.576 MHz osc → PCM1808/PCM5102A,
+   BCK/LRCK, RP1 I2S DIN/DOUT, RP1 DMA, and "DMA-completion IRQ ~1500/s per stream".
+   - None of these parts exist any more (§1, §7.2, Components.md, Schematic "What this
+     replaces" box).
+   - With USB, xHCI interrupts happen per URB completion, not per ALSA period, so the
+     1500/s figure is also wrong.
+   - dsp-architecture.svg's rate table (dsp:270-292) has already been rewritten for USB,
+     so the two tables now disagree.
+   - The same I2S-era figure survives on the diagram itself: dsp:172-173 labels the wake
+     arrow "~3000/s, 1500 / stream". The SVG's own table row (dsp:291) says "rate set by
+     period size; VERIFY".
+2. **The XSMT GPIO is still listed** (ProposedStructure.md:125, "audiod non-RT thread →
+   journald, XSMT GPIO"). This contradicts §5 (:147, "no GPIO mute pin exists"),
+   Schematic.svg:67/97, and dsp:68/343.
+3. **The `dts/` directory and device-tree install are still listed.**
+   ProposedStructure.md:172 says the Makefile "installs … dts/", and :179 describes a
+   "device-tree overlay for the I2S card". This contradicts §1 (:29, "no device-tree
+   overlay, no I2S"), :54-55, dsp:190 and dsp:226. No `dts/` directory exists in the repo.
+4. **The rate cascade did change** (rework.md:20). It claims "no rate-cascade numbers needed
+   to change", but the cascade in ProposedStructure §3 is the I2S clock tree that no longer
+   applies (see A1). dsp-architecture.svg confirms this: its table was rewritten for USB,
+   and dsp:288/292 notes "hardware changed".
+5. **The Context section is out of date** (ProposedStructure.md:4). It says there is "no
+   code or Makefile yet", but a Makefile, src/, os/ and systemd/ now exist.
+6. **The Schematic "Levels" box is stale.**
+   - Schematic.svg:107-108 says "VERIFY exact headroom once the specific interface model
+     is chosen", but the model is already chosen.
+   - :106 still refers to the "custom-board plan".
+   - :126 says "USB Audio Interface" instead of naming the model.
+
+## B. Cross-document contradictions. RESOLVED (0cc5520)
+
+(B12 is fixed in ProposedStructure.md and Terminology.md:6 and :31, but CtldOutline.md §2
+still lists the fold-in as open. That leftover is tracked in issues.md under "Stale
+text".)
+
+7. **Mechanism tags: now only partly true.** rework.md:7 says the diagrams
+   (Schematic.svg, dsp-architecture.svg) tag mechanisms B-F.
+   - dsp-architecture.svg is back and does tag B, C, D, E and F (dsp:56, 72, 75, 138, 188,
+     225).
+   - Schematic.svg still has no mechanism tags, so the claim holds for only one of the two
+     diagrams.
+8. **The image paths are wrong.**
+   - ProposedStructure.md:11 and rework.md:7,17 reference `Schematic.svg`. The file now
+     lives at `images/Schematic.svg`, and the old root copy is deleted but not yet
+     committed.
+   - rework.md:7,20 and Components.md:18 reference `dsp-architecture.svg` without the
+     `images/` prefix.
+9. **The ring is called "no-drop", but it drops frames.** rework.md:12 and dsp:75 call
+   mechanism F a "no-drop SPSC ring". ProposedStructure.md:90-91 says the *reader drops
+   frames and counts them*, and dsp-architecture.svg says the same thing itself (dsp:124
+   "drops + counts if late", dsp:303). The no-drop guarantee applies to the audio path,
+   not the ring. As written, F is claimed for a property the ring doesn't have.
+10. **The USB quirk was never added to ProposedStructure.md.** rework.md:22 says the "clock
+    source N is not valid" quirk is "carried into ProposedStructure.md". Both SVGs carry
+    it (Schematic.svg:99-100, dsp:227-228), but ProposedStructure.md never mentions it.
+    The fix landed around kernel 5.19, and §2 requires a 6.12+ RT kernel, so this VERIFY
+    can mostly be closed.
+11. **memfd vs. persistent `/dev/shm`.** ProposedStructure.md:86 and dsp:194 allow `memfd`
+    *or* `shm_open`. §5 (:165-167) and dsp:73 ("survives restarts") rely on segments
+    outliving a process so a restarted audiod can reattach. A memfd is freed when its
+    last fd closes, so only `shm_open` works. **DECIDE:** use shm_open only.
+12. **The option to fold ctld "into the UI backend"** (ProposedStructure.md:83) conflicts
+    with other rules.
+    - The UI is Python, and :84 says the UI "never maps shm".
+    - ctld is the only producer of the param block, which lives in shm.
+    - CLAUDE.md allows no graded mechanism in Python and makes ctld C17 and Aaron's.
+
+    The fold-in option breaks all three. dsp-architecture.svg (dsp:114-118) already shows
+    ctld only as a separate C17 daemon.
+13. **The two statements about syscalls in the RT loop disagree.** :66-67 says the RT loop
+    "makes no syscalls", while :81 and dsp:63 say "no blocking syscalls". The ALSA mmap
+    loop has to make syscalls (`snd_pcm_mmap_begin/commit`, status ioctls, and some kind
+    of wait). :66-67 is the outlier (see C1).
+14. **What the measured delay includes is stated two ways.** :22-23 says "any delay between
+    them is acoustic", while :135 says it is "one total delay (audiod + converters + air)".
+    The second is correct: the mic hears the *processed output*, so the measured lag
+    includes the USB OUT path, the DAC and audiod buffering.
+15. **"Measurement mic" vs. dynamic mic.** rework.md:30 and Schematic.svg:39 say
+    "measurement mic", while §7.1, Schematic:40 and dsp:219 say dynamic with no phantom
+    power. This isn't strictly a contradiction, but the UMC202HD's +48V is *shared* across
+    both inputs (rework.md:18). Turning it on would also put phantom power on the desk line
+    in input 1, so the docs should say "48V OFF". None of the three docs does.
+
+## C1-C7. Decided (2026-10-28). See plan.md
+
+1. **How the RT loop is paced (affects mechanism B). DECIDED (2026-10-28): polling.**
+   audiod busy-polls the ALSA mmap hw pointer each period instead of blocking in
+   `poll`/`snd_pcm_wait`. Core 3 is isolated for audiod alone, so blocking buys nothing (no
+   other work could use the freed CPU), while polling skips the scheduler wakeup
+   round-trip and needs no syscall per check. The xHCI completion IRQ (cores 0-1, not
+   core 3 -- see C6) still runs on every USB completion; it just updates the hw pointer,
+   rather than waking a sleeper, so it doesn't need to share a core with the thread it
+   updates. Fixed in ProposedStructure.md §2/§3, rework.md:9, and dsp-architecture.svg
+   (wake-arrow label + rate-table row). The .png re-export is still outstanding.
+2. **A 64-frame period doesn't line up with USB microframes. DECIDED (2026-10-28): target
+   48 frames, fall back to 96.** At 96 kHz a high-speed microframe carries 12 frames, and
+   64/12 = 5.33, so period-elapsed lands mid-packet and wakeups jitter by up to a URB. 48
+   frames (4 microframes, 0.5 ms, 2000 periods/s) lines up exactly and keeps audiod's own
+   buffering contribution to latency lowest, which matters given PROBLEM.md names latency
+   as the project's central risk. 96 frames (8 microframes, 1 ms, 1000 periods/s) is the
+   documented fallback if `snd-usb-audio`'s minimum period / `nrpacks` rejects 48 --
+   **VERIFY** on hardware either way. Fixed in ProposedStructure.md (§1, §3 IPC text,
+   §3 data-flow table, §4) and rework.md:20; dsp-architecture.svg's subtitle, per-period
+   label, wake-arrow rate, IPC-arrow labels and rate-table rows updated to 48/2000 with 96
+   noted as fallback.
+3. **The latency budget in ProposedStructure.md leaves out USB (§4). DECIDED (2026-10-28):
+   fixed with a cited planning range, not a guess.**
+   - "ADC + period×periods + DAC" ignored the isochronous URB queue and the interface's
+     internal buffering. dsp:45 already said "output latency = audiod loop + USB
+     isochronous buffering (VERIFY via loopback)", so the two docs disagreed.
+   - A web search for real UMC202HD measurements (no official Behringer round-trip spec
+     exists) found: a Linux/JACK test (44.1 kHz, 64-frame × 2 periods) reporting
+     output-only latency of 6.3-7.7 ms ([forum.modartt.com](https://forum.modartt.com/viewtopic.php?id=8026)),
+     and a Windows test reporting ~8 ms total processing latency, where a *smaller* buffer
+     made it worse (8 ms → 12 ms) ([JamKazam](https://jamkazam.freshdesk.com/support/solutions/articles/66000122529)).
+     `nrpacks`, the obvious kernel-side knob, was removed in Linux 3.13 and no longer
+     applies, so there's no current tunable to derive a number from either.
+   - ProposedStructure.md §1 and §4 now state **≈6-8 ms total output-path latency** as an
+     explicitly unverified planning range sourced from other OS/driver/buffer configs, not
+     ours, with the DAC→ADC loopback test in Verification as the only way to get a real
+     number for this hardware/kernel. No separate ADC/USB/DAC sub-split is claimed, since
+     the measurements don't decompose that way.
+4. **Capture/playback linkage is unspecified. DECIDED (2026-10-28).** snd-usb-audio exposes
+   capture and playback as separate PCMs, and the UMC202HD uses implicit feedback
+   (playback timing is slaved to capture).
+   - **Start order is forced, not chosen:** by USB Audio Class 2.0's definition of
+     implicit feedback, playback's OUT rate is derived from capture's IN packet pattern,
+     so capture must be prepared and started first, and must run long enough to establish
+     a stable pattern before playback starts. `snd_pcm_link()`'s simultaneous-trigger
+     semantics don't fit this sequencing and aren't used.
+   - **xrun recovery is coupled:** any xrun in either direction -- not just a capture
+     xrun, which obviously breaks playback's clock reference -- stops and relocks *both*
+     streams through the same start sequence. A playback-only xrun is deliberately not
+     recovered independently, trading a few extra ms of silence on a playback blip for
+     one restart code path instead of relying on unverified independent-recovery
+     behavior from snd-usb-audio. The settle time between starting capture and starting
+     playback is still a hardware VERIFY.
+   - Fixed in ProposedStructure.md §1 (new "Capture/playback linkage" bullet) and §5
+     (xrun bullet rewritten for the coupled restart).
+5. **Unit-level scheduling settings reach the non-RT threads. DECIDED (2026-10-28): don't
+   set them at the unit level for audiod at all.** `audiod.service` previously set
+   `CPUSchedulingPolicy=fifo`/`CPUAffinity=` process-wide; since systemd has no syntax to
+   target one thread of a multi-threaded process, every subsequently `pthread_create`'d
+   thread would inherit that as its default, so audiod's non-RT watchdog/logging thread
+   would silently run as FIFO 80 on the isolated core 3 unless it remembered to demote
+   itself -- the dangerous state as the default. Instead, audiod's unit now sets only
+   `LimitMEMLOCK=infinity`; the RT thread calls `pthread_setschedparam(SCHED_FIFO, 80)` +
+   `pthread_setaffinity_np()` (core 3) on itself right after it starts -- unconditionally,
+   every time audiod starts, before it ever touches the ALSA mmap loop -- and the non-RT
+   thread is left alone at `SCHED_OTHER`/default affinity. `isolcpus=3` already keeps an
+   unaffined thread off core 3, so nothing needs to actively demote itself, and any future
+   thread is safe by default. Fixed in ProposedStructure.md §2/§3 and
+   dsp-architecture.svg's audiod box (process label, RT-thread label, non-RT-thread
+   label). The .png re-export is still outstanding.
+6. **An IRQ is pinned to the "audio-only" core. DECIDED (2026-10-28): pin none there.**
+   :52 reserved core 3 for the audio thread, but :53 and dsp:189 pinned the xHCI
+   completion IRQ there on the theory it needed to be near the RT thread it updates. It
+   doesn't: audiod polls the mmap hw pointer in memory (mechanism B) rather than blocking
+   on the IRQ, and a hardirq's memory write is visible across cores via cache coherence
+   well within a period. Co-locating it would instead have been a jitter source in its
+   own right -- a hardirq preempts even `SCHED_FIFO`, and this one fires every 0.5 ms (one
+   per USB completion), directly against "core 3 belongs to the audio thread only." It
+   also would have required pinning one device's endpoints independently of the rest of
+   the shared RP1 xHCI controller's IRQ, which isn't possible. The xHCI completion IRQ now
+   gets no special case: it moves to cores 0-1 with every other IRQ. Whether RP1's
+   PCIe-MSI IRQs accept an affinity change at all stays a **VERIFY**, but it's the same
+   VERIFY that already covered "every other IRQ," not a new one. Fixed in
+   ProposedStructure.md §2, the §3 data-flow table, and the Verification section, and in
+   dsp-architecture.svg's xHCI kernel-layer cell, rate-table row, and kernel-space banner.
+   `os/VERIFY.md`'s checklist (the CPU3-only assertion and the endpoint-specific-pin item)
+   was also stale from before this fix and is now updated. The .png re-export is still
+   outstanding.
+7. **apt vs. the firewall. DECIDED (2026-10-28): apt runs once at bring-up, before the
+   firewall is ever loaded; `make deploy` never installs packages.** The graded
+   "no network calls" rule (CLAUDE.md) is about the running product, not the one-time
+   provisioning step that puts an OS and RT kernel on the SD card before the product
+   exists, and sequencing is forced by the Makefile itself: `make deploy` is copy-only
+   (`Makefile:230-260`) and its printed install steps never touch apt, so the RT kernel
+   has to already be on the Pi before `nftables` enters the picture. Order: flash →
+   boot on an open network → `apt update && apt install` the RT kernel + `apt-mark hold`
+   (one-time) → `make deploy` → enable `os/nftables.conf`. A later kernel-package swap
+   repeats that bootstrap with the firewall not yet (re-)enabled. Fixed in
+   ProposedStructure.md §2 (networking bullet) and `os/VERIFY.md` (new checklist item).
+
+## C8. Decided and implemented (2026-10-29)
+
+**Original text (issues.md §1):** The triple-buffer release protocol is unspecified.
+audiod consumes the block and analyzerd produces it. Aaron reviews, since ctld's param
+block uses the same protocol. :96-99 says analyzerd "fills the free slot", but not how it
+knows which slot is free.
+- Knowing requires audiod to *publish* which slot it holds. That is a write, and the text
+  only describes audiod doing loads (also dsp:93, 314).
+- During a ramp audiod holds two slots. A second publish within one period (e.g. right
+  after an audiod restart) would find no free slot.
+
+**Decision:** the standard 3-slot exchange, in `src/common/tbuf.{h,c}` (generic over the
+payload size, so the coeff block and the ctld param block share it). Tested in
+`tests/test_tbuf.c`.
+- **The shared word.** One atomic word holds `{gen:24 | fresh:1 | idx:2}`. Each side
+  privately owns one slot and the word names the third (the middle), so the producer always
+  has a free slot.
+- **Publishing.** The producer fills its slot and CAS-swaps it into the middle with `fresh`
+  set. An unread value is replaced (latest wins).
+- **audiod's poll.** audiod does one relaxed load per period. It does no store unless
+  `fresh` is set, and then it swaps.
+- **Ramping.** On a swap, audiod copies the new slot into private state and ramps between
+  private copies, so it never holds two slots.
+- **Restarts.**
+  - audiod mirrors its slot index in `front_shadow`, so a restarted producer recomputes
+    its own slot.
+  - Reading the shadow mid-swap is detectable (it equals the middle index), and attach
+    returns `-EAGAIN`.
+  - An audiod re-init bumps `gen`, so a producer from before the restart gets `-ESTALE`
+    and must reattach.
+
+ProposedStructure.md §3 (IPC, analyzerd → audiod) updated to match.
+
+## C9. Decided and implemented (2026-10-29)
+
+**Original text (issues.md §1):** Ring overwrite detection is unspecified. (audiod writes
+the ring, analyzerd reads it.) For the reader to "drop frames" (:90), it has to detect
+that the writer lapped it *while* it was copying (a torn read). src/common includes a
+seqlock (:173), but nothing says whether or how the ring uses it. **PROPOSED:** a
+monotonic 64-bit write counter. The reader copies a chunk, re-reads the counter, and
+discards the chunk if the writer lapped it. No seqlock needed. The generation counter (§5)
+goes in the same header.
+
+**Why the proposal wasn't enough.** A single counter is bumped only *after* the writer
+writes a chunk. A writer that is part-way through overwriting the reader's frames hasn't
+bumped it yet, so the re-read says "not lapped" and a torn chunk gets accepted.
+
+**Decision:** two monotonic 64-bit frame counters, in `src/common/ring.{h,c}` (generic
+over the frame size). Tested in `tests/test_ring.c`, including the mid-push case above.
+- **claim / commit.** The writer stores `claim` before writing a chunk and `commit` after.
+  The reader copies frames below `commit`, then re-reads `claim`. Frame `pos` has been
+  overwritten exactly when `claim > pos + cap`, so the check is exact.
+- **Writer cost.** Two stores and one release fence per period; no syscalls, no waiting.
+- **Reader results.** `-EAGAIN` (not enough data yet), `-EPIPE` (lapped: lost frames are
+  added to `dropped`, and the reader jumps to the newest frame) or `-ESTALE` (audiod
+  restarted). On either of the last two, analyzerd resets its window.
+- **No seqlock.** The claim/commit pair does that job for the ring; the seqlock stays for
+  the status block (C10).
+- **Generation counter.** It lives in the ring header. On restart, audiod's `ring_init`
+  resumes a valid segment under a new gen, keeping the counters monotonic. It replaces a
+  crashed writer's half-written chunk with silence. A segment with a bad header is
+  re-initialised from scratch; recreating it is C12.
+- **Known caveat.** The reader's copy can race the writer's, as in any seqlock-style
+  read. The claim check discards those copies. TSan would flag it; `make` doesn't run TSan.
+
+ProposedStructure.md §3 (IPC, audiod → analyzerd) and §5 (restart policy) updated to match.
+
+## C10. Decided and implemented (2026-10-29)
+
+**Original text (issues.md §1):** Status block consistency is unspecified. audiod is the
+writer; Aaron reviews as the ctld reader. audiod writes the block 2000 times/s and ctld
+reads it at 20 Hz from another process (:105-106, dsp:99, 132). No tearing protection is
+stated. **PROPOSED:** the src/common seqlock (one writer: audiod; readers: ctld,
+soakcheck).
+
+**Decision:** a single-writer seqlock, in `src/common/seqlock.{h,c}` (generic over the
+payload size; the status struct layout is separate shm-contract work). Tested in
+`tests/test_seqlock.c`, including a cross-process stress test that fails if the seq
+re-check is removed.
+- **Why not tbuf or ring.** tbuf allows one consumer and has audiod as its consumer. The
+  ring is a stream. Status is a snapshot with one writer and two readers, where only the
+  latest value matters.
+- **Protocol.** `seq` is even when the data is stable and odd mid-write.
+  - The writer stores `seq+1`, issues a release fence, copies the data in, then stores
+    `seq+2` (release).
+  - The reader loads `seq`, copies the data, issues an acquire fence and re-loads `seq`.
+    It keeps the copy only if the two loads are equal and even.
+- **Writer cost.** Two stores, one release fence and one small memcpy per period. The
+  writer keeps `seq` privately, so there is no RMW, no syscall and no waiting.
+- **Readers.**
+  - ctld and audiod's own watchdog thread are the readers.
+  - `seqlock_read` tries 64 times, then returns `-EAGAIN`. A write takes tens of ns on the
+    isolated core, so 64 tries span many writes but stay far below one period.
+  - A writer that dies mid-write leaves `seq` odd, so reads return `-EAGAIN` until audiod
+    restarts. The watchdog thread treats that as "heartbeat not advanced".
+- **soakcheck.** It reads status through ctld's socket, not shm. Python never maps shm,
+  the same rule the ui follows, and it couldn't do the acquire fence anyway.
+- **Generation counter.** It lives in the seqlock header.
+  - On restart, `seqlock_init` resumes a valid segment as one bracketed write: it closes
+    any open write, zeroes the data and stores the new gen. `seq` (64-bit) stays monotonic.
+  - Readers get `-ESTALE` once and then read the new gen's data.
+  - A segment with a bad header is re-initialised from scratch; recreating it is C12.
+- **Known caveat.** As with the ring, the reader's copy can race the writer's. The seq
+  check discards those copies. TSan would flag it; `make` doesn't run TSan.
+
+ProposedStructure.md §3 (IPC, audiod → ctld) and Terminology.md (seqlock) updated to match.
+
+## Stale text (Hazel's items). Fixed (2026-10-29)
+
+**Original text (issues.md §7):**
+- Terminology.md:31 has the same stale fold-in note (as CtldOutline.md §2; settled by
+  B12).
+- ProposedStructure.md:197 still names `nrpacks` as the period constraint (part of
+  audiod's period config), but C3 says it was removed in Linux 3.13. The real limit is
+  snd-usb-audio's minimum period (`snd_pcm_hw_params_get_period_size_min`).
+
+**Fixes:**
+- Terminology.md:31 now names only the seqlock as unclear, pointing at issues.md C10.
+- ProposedStructure.md's data-flow table (audiod RT loop row, now :203) verifies against
+  `snd_pcm_hw_params_get_period_size_min` (issues.md H1) instead of `nrpacks`.
+- The C9 comment references in `src/common/ring.h` and `tests/test_ring.c` now point at
+  resolved_issues.md, since C9 left issues.md. The `issues.md C8` references stay while
+  Aaron's C8 review is open.
+
+## E. New: issues within images/dsp-architecture.svg. RESOLVED (0cc5520)
+
+1. **Mechanism D is still claimed.** dsp:72 ("shared memory (D)") and dsp:225 ("mechanisms
+   we use: B, C, D, E, F") claim D for `/dev/shm`. rework.md:13 says that shm is tmpfs,
+   has no power-cut story, and that D should be treated as unclaimed. The diagram and the
+   rework notes disagree about the mechanism count.
+2. **The legend says agreed values are missing from ProposedStructure.md, but they are
+   there.**
+   - dsp:249 says teal = "value agreed in the rate review (not yet in
+     ProposedStructure.md)". ProposedStructure.md already contains every teal value:
+     - 19 × ⅓-oct float64 biquads (:81, :92);
+     - FFT 32768 / hop 8192 (:82);
+     - 2¹⁷-frame ring (:88);
+     - 20 Hz meters (:83-84);
+     - WatchdogSec=10 / 5 s (:61-62);
+     - the ctld param triple buffer (:100-104).
+   - dsp:312 says the param buffer "fixes the two-writer gap in §3", but §3 already
+     includes that fix.
+3. **The capture rate is given as "48/96 kHz"** (dsp:279). 48 kHz appears nowhere else.
+   Every other doc and the rest of the SVG (dsp:45, 59, 252) target 96 kHz.
+4. **There is no §7.4.** dsp:284 cites "§7.4" for the mono-on-L+R decision, but
+   ProposedStructure.md §7 has only items 1-3. The decision is §7.3.

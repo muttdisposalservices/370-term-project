@@ -115,3 +115,4 @@ Pushing to repo.
 - Left for Aaron:
 -- CtldOutline, OsOutline, Components, os/VERIFY, setupGuide, RT-KERNEL-FALLBACK
 - Updated DESIGN.md to include relevant information that used to be assumed to sit in ProposedStructure. Committing new structure and advising Aaron to finish condensing the other files.
+- Imported my logs.

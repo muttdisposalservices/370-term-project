@@ -1,0 +1,1 @@
+- [Resolved-issues workflow](resolved-issues-workflow.md) — closed items move to resolved_issues.md; issues.md keeps only the other owner's checks
