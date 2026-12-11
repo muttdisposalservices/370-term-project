@@ -1,4 +1,4 @@
-/* Output limiter (src/common/limiter.c, plan.md C11). */
+/* Output limiter (src/common/limiter.c, ARCHIVE.md/plan.md C11). */
 #include "test.h"
 #include "limiter.h"
 

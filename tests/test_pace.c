@@ -1,4 +1,4 @@
-/* Period-boundary prediction (src/common/pace.c, plan.md F1). */
+/* Period-boundary prediction (src/common/pace.c, ARCHIVE.md/plan.md F1). */
 #include "test.h"
 #include "pace.h"
 

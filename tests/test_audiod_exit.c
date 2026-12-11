@@ -1,4 +1,4 @@
-/* audiod's exit codes (src/audio/audiod_exit.h) against the plan.md F10
+/* audiod's exit codes (src/audio/audiod_exit.h) against the ARCHIVE.md/plan.md F10
  * (audiod) table. systemd's RestartPreventExitStatus=20 21 22 depends on
  * these exact values, so a renumbering must fail here first.
  * -Isrc/audio isn't in CFLAGS, so the header is included by path. */
@@ -54,7 +54,7 @@ static void test_classes(void) {
 }
 
 static void test_relock_max(void) {
-    TEST_EQ(AUDIOD_RELOCK_MAX, 5); /* plan.md F10, 2026-12-01 */
+    TEST_EQ(AUDIOD_RELOCK_MAX, 5); /* ARCHIVE.md/plan.md F10, 2026-12-01 */
 }
 
 int main(void) {

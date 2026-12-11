@@ -1,4 +1,4 @@
-/* Seqlock (src/common/seqlock.c, resolved_issues.md C10). */
+/* Seqlock (src/common/seqlock.c, ARCHIVE.md/resolved_issues.md C10). */
 #define _DEFAULT_SOURCE
 
 #include "test.h"

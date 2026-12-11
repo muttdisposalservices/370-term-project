@@ -38,6 +38,9 @@ Mic  ─► UMC202HD input 2 (XLR, preamp, +48 V) ──┘                     
   + converters) plus acoustic travel time (about 343 m/s).
 - **Kernel side:** the stock `snd-usb-audio` driver. There is no device-tree overlay,
   no I2S and no vendor driver.
+  - The UMC series has a known probe quirk: a one-time "clock source N is not valid"
+    message, fixed upstream around 5.19.
+  - A forced re-probe on this kernel never shows it.
 - **Stream format:** exactly 96 kHz (no resampling), 48-frame periods (0.5 ms,
   2000 periods/s) and a 2-period buffer, the same in both directions.
   - If a device refused 48 frames, audiod would fall back to 96. The UMC202HD accepts 48.
@@ -66,6 +69,10 @@ Nothing is hand-edited on the Pi.
 - **OS and kernel:** Raspberry Pi OS Lite (64-bit) with the PREEMPT_RT kernel
   (`6.18.x-rpi-v8-rt`), held with `apt-mark hold` so an upgrade can't swap it.
   PREEMPT_RT is confirmed with `uname -v` and `CONFIG_PREEMPT_RT=y`.
+  - `/sys/kernel/realtime` isn't a valid check: it's a downstream distro patch, and this
+    kernel doesn't have it.
+  - If the package ever stops working, `os/kernel/` has notes for building from
+    `bcm2712_rt_defconfig`. RT has been in-tree since 6.12, so no patches are needed.
 - **CPU layout:**
   - Core 3: audiod's RT thread only, isolated with `isolcpus=3`. `nohz_full=3` and
     `rcu_nocbs=3` are also on the command line, but this kernel ignores them.
@@ -74,9 +81,15 @@ Nothing is hand-edited on the Pi.
 - **IRQs:** `rt-tune.sh`, a root oneshot ordered before audiod, does three things:
   - moves every IRQ that can be moved, including the xHCI completion IRQ, onto cores
     0-1, and disables `irqbalance` so nothing drifts back;
-  - sets the `performance` CPU governor;
+  - sets the `performance` CPU governor, so frequency transitions can't add latency. The
+    active cooler keeps the clock up without thermal throttling;
   - leaves the xHCI IRQ off core 3 on purpose. A hardirq preempts even SCHED_FIFO, and
     audiod never waits on that IRQ; it reads the hardware pointer the IRQ updates.
+    - The IRQ fires on every USB completion: 2000/s, the RT loop's own period. On core 3
+      it would add jitter every period.
+    - Its pointer write reaches core 3 through cache coherence well within a period.
+    - The shared RP1 xHCI controller can't pin one device's endpoints apart from the rest
+      anyway.
 - **Users:**
   - The three daemons run as one system user, `dspunit`, not root. A system UID is never
     subject to logind's `RemoveIPC`, which would delete the shared-memory segments.
@@ -88,9 +101,14 @@ Nothing is hand-edited on the Pi.
   - `nftables` accepts inbound connections only from the LAN subnet, and only on the UI
     port (8080) and key-only SSH.
   - Everything else, inbound or outbound, is dropped: no DNS, NTP or mDNS, and the Pi
-    never starts a connection.
+    never starts a connection. The Pi is reached by its LAN IP.
   - Packages are installed once at bring-up, before the firewall exists. `make deploy`
     only copies files.
+    - The graded rule is about the running product, not the one-time bootstrap that puts
+      the OS and kernel on the card.
+    - The order is: flash, boot on an open network, `apt install` and hold the RT kernel,
+      `make deploy`, then enable the firewall.
+    - A later kernel swap repeats that bootstrap with the firewall off.
 - **Logging:** each daemon logs to journald with monotonic timestamps. The journal is
   persistent, so logs survive a reboot or power loss.
 
@@ -120,10 +138,13 @@ Nothing is hand-edited on the Pi.
   - audiod sends `READY=1` once its segments exist and both PCMs are locked, which is
     before unmute. ctld starts after audiod, and the unmute needs ctld, so waiting for
     unmute would deadlock.
-  - `TimeoutStartSec=15s` catches a hang before the first lock.
+  - `TimeoutStartSec=15s` catches a hang before the first lock, because `READY=1` is
+    never sent.
 - **Heartbeat lines:** every daemon logs
   `heartbeat uptime=<s>s rss_kb=<n> fds=<n> <counters>` 30 s after start and then every
-  10 min (audiod's counters include `periods=` and `xruns=`).
+  10 min.
+  - audiod's counters include `periods=` and `xruns=`.
+  - ui writes the same format, with `clients=` and `polls=`.
 - **fds:** every fd is opened `O_CLOEXEC`, so a restart leaves no orphaned fds.
 
 ## 5. audiod
@@ -133,7 +154,9 @@ Nothing is hand-edited on the Pi.
   prefaults its stack.
   - It's not done in the unit file, because systemd's `CPUAffinity=`/`CPUSchedulingPolicy=`
     apply to the whole process, and every later thread would inherit FIFO 80 on core 3.
-  - With self-pinning, any other thread is safe by default.
+  - With self-pinning, any other thread is safe by default. `isolcpus=3` already keeps
+    unpinned threads off core 3, so no thread has to remember to demote itself.
+  - `mlockall` is process-wide, so it doesn't matter which thread calls it.
   - A failure exits 22.
 - **Pacing (mechanism B): sleep, spin, then poll.** Each period:
   1. Sleep with an absolute `clock_nanosleep` until 150 µs before the predicted period
@@ -179,13 +202,17 @@ Nothing is hand-edited on the Pi.
 
 ### Non-RT thread
 - **Watchdog ping:** sends `WATCHDOG=1` only if the RT heartbeat advanced since the last
-  check, so a stuck RT loop still trips systemd's watchdog.
+  check, so a stuck RT loop still trips systemd's watchdog. The ping comes from this
+  thread because `sd_notify` can block.
 - **Stall exit:** if the heartbeat is unchanged for 100 ms (`STALL_MS`), it logs and
   exits 12, so systemd restarts audiod at once instead of after `WatchdogSec`.
   - The stall timer arms on the first observed heartbeat change, so a slow but healthy
     startup can't trip it.
   - Age is measured from when a change was observed, so a delayed check reports a stall
     late but never falsely.
+  - Once armed, any 100 ms gap trips it, so the RT thread bumps the heartbeat inside its
+    settle and relock loops too.
+  - A failed status read counts as no progress.
 - **Logging:** xruns and events go to journald from this thread. It never calls
   alsa-lib on the RT thread's handles.
 - **Stop:** on SIGTERM it signals the RT thread. The RT thread plays out the buffer as
@@ -197,7 +224,9 @@ outlive any one process. analyzerd and ctld only attach.
 
 - **Ring, audiod → analyzerd (mechanism F).**
   - A lock-free single-producer/single-consumer ring of interleaved (Source, System)
-    float32 frames, 2^17 frames long (1 MiB, about 1.37 s).
+    float32 frames, 2^17 frames long (1 MiB, about 1.37 s). That length is only slack
+    for a late reader: analyzerd copies each hop out and keeps its window and history in
+    its own buffer (§7).
   - audiod pushes 48 frames (384 B) per period: 768 KB/s.
   - **The writer never blocks.** A reader that falls behind drops frames and counts
     them.
@@ -211,8 +240,12 @@ outlive any one process. analyzerd and ctld only attach.
   - analyzerd fills its slot and swaps it into the middle. audiod checks the word once
     per period and swaps only if it's fresh, so reading is wait-free and the writer
     always has a free slot.
+  - audiod copies the new set into private state and ramps from its private copy of the
+    old one, so it never holds a second slot.
 - **Param triple buffer, ctld → audiod.**
-  - Holds bypass and the limiter ceiling (dBFS), with ctld as the only producer.
+  - Holds bypass and the limiter ceiling (dBFS), with ctld as the only producer. A triple
+    buffer allows one writer, which is why ctld has its own block instead of sharing
+    analyzerd's.
   - Presets are resolved to concrete values on ctld's side, so audiod never sees a
     preset id.
   - Published on change, capped at 50/s. Bypass and the ceiling keep working while
@@ -222,14 +255,29 @@ outlive any one process. analyzerd and ctld only attach.
     `mute_reason`, rejected-block counts and `bypass`.
   - Written every period under a single-writer seqlock, so readers retry instead of
     seeing a torn copy.
-  - Meters are windowed: each publish covers the last two 50 ms windows and carries a
-    window index. A 20 Hz reader sees every sample and can tell a skipped window.
+  - Meters are linear and windowed: each publish covers the last two 50 ms windows and
+    carries a window index. A 20 Hz reader sees every sample and can tell a skipped
+    window.
+  - Readers:
+    - ctld, at 20 Hz;
+    - audiod's own watchdog thread;
+    - analyzerd, which reads only `bypass`.
+
+    soakcheck reads status through ctld's socket, never shared memory.
 - **Segment lifecycle.**
   - On every start audiod maps each segment at its exact size. A segment of the wrong
     size or type is unlinked and recreated; a bad header is re-initialised. audiod never
     exits over segment contents.
-  - Each audiod start gets one new generation, shared by all four segments. Attached
-    readers get `-ESTALE`, reattach and republish their full state.
+  - Each audiod start gets one new generation, shared by all four segments: the previous
+    generation + 1, or a clock seed if the old header was bad. Attached readers get
+    `-ESTALE`, reattach and republish their full state.
+    - On the ring's `-ESTALE`, analyzerd also resets its delay estimate and H(f), because
+      the output latency may have changed.
+  - analyzerd and ctld retry until audiod has made a segment. They reattach by name if
+    audiod replaced it.
+  - Nothing a crashed audiod left in shared memory is trusted: the slots are zeroed.
+    Coefficients come back only through analyzerd's republish, and the EQ is flat until
+    then.
   - A permission error is a configuration error (exit 21).
 
 ## 7. analyzerd: the analysis pipeline
@@ -244,6 +292,9 @@ third-party DSP libraries.
 - **Applied EQ:** the ring carries pre-EQ Source, so analyzerd runs its copy of Source
   through the EQ it last published. H(f) then measures room + mic only, whatever the EQ
   is doing.
+  - So a publish needs neither a reset of H(f) nor a divide-out.
+  - Dividing out would lag H(f)'s 2.7 s memory.
+  - A reset would restart from a single window, which reads coherence 1 in every band.
 - **Delay (GCC-PHAT).**
   - Cross-correlation with phase transform between Source and System, smoothed across
     hops (α = 1/8).
@@ -251,15 +302,22 @@ third-party DSP libraries.
     acoustic path of about 92-94 ms, roughly 32 m.
   - **Trusted only if the correlation peak is ≥ 0.3.** On synthetic noise at −6 dB SNR
     the peak falls with delay: 0.59 at 100 ms, 0.43 at 125 ms, 0.28 at 150 ms.
+  - So about 125 ms is the practical ceiling with a 32768-point window. The 49152-frame
+    history would allow about 170 ms.
 - **Alignment.** H(f) compares the newest 32768 System frames with Source delayed by the
   estimated amount.
-  - Without alignment, the window's autocorrelation would bias coherence low (to 0.32 at
-    100 ms) and |H| low (by −5 dB).
-  - The alignment is held, and H(f) is reset if the delay moves by more than 2 frames.
+  - The alignment is required. Over the same span, the cross spectrum is scaled by the
+    Hann window's autocorrelation ρ(d/N):
+    - coherence would read ρ²: 0.75 at 50 ms, 0.32 at 100 ms;
+    - |H| would read ρ low: −1.2 dB at 50 ms, −5 dB at 100 ms;
+    - so a coherence gate near 0.5 would never pass at large delays.
+  - The alignment is held, and H(f) is reset if the delay moves by more than 2 frames. A
+    change would rotate the phase of new windows against the averaged cross spectrum.
 - **Transfer function.** H1 estimator, Sxy/Sxx, which is unbiased for noise at the mic,
-  such as crowd and preamp noise.
+  such as crowd and preamp noise. √(Syy/Sxx) would count that noise as speaker output.
   - Time smoothing: per-bin exponential averaging of complex Sxy, Sxx and Syy (α = 1/32,
-    about 2.7 s), before any magnitude or band step.
+    about 2.7 s), before any magnitude or band step. Averaging first is what cancels the
+    noise.
   - Frequency smoothing: reduced to 19 third-octave bands, edges 100·2^(b/3) Hz up to
     8 kHz (centres 112 Hz-7.2 kHz).
   - Band gain = coherent mic power / Source power. Band coherence = coherent mic power /
@@ -269,6 +327,10 @@ third-party DSP libraries.
 - **Mic correction.** An inverse of the AT2020's published response, digitised into a
   table, is subtracted, so the mic's presence peak and low-frequency rolloff aren't
   "corrected" into the PA.
+  - Corrections are trusted only over 100 Hz-8 kHz. That's log2(80) × 3 ≈ 19
+    third-octaves, so it is exactly the EQ's 19 bands; the top edge, 8063 Hz, is capped
+    at 8 kHz.
+  - Per-band coherence keeps the preamp noise floor from being "corrected".
 - **EQ solver** (a feedback loop through the room, so deliberately slow and bounded):
   - warm-up of 64 H(f) updates after any reset;
   - per-band freeze below coherence 0.5; fewer than 10 trusted bands means no change;
@@ -278,23 +340,33 @@ third-party DSP libraries.
   - at most 1 dB of movement per band per publish, a 0.25 dB deadband, and at most one
     publish per second.
 - **Filter design.**
-  - One RBJ peaking biquad per band at its geometric centre, Q 2.87.
+  - One RBJ peaking biquad per band at its geometric centre, Q 2.87: a half-octave
+    bandwidth, 1.5× the band spacing.
+    - With a constant −12 dB target, the response stays between −12.2 and −11.4 dB
+      across the band centres.
+    - One-band-wide filters (Q 4.32) would dip to −9.8 dB between centres.
   - Neighbouring filters overlap, so the gains come from solving the 19×19 interaction
     matrix, then one correction pass.
   - Error: 0.05 dB at band centres on random targets within the caps, 0.6 dB on the worst
     shape the caps allow.
-  - Lab-box closed loop on a synthetic room: within 0.3 dB of target in every band after
-    6 publishes.
+  - Lab-box closed loop on a synthetic room (−26 dB, −30 dB mic noise, run at 4× real
+    time):
+    - within 0.3 dB of target in every band after 6 publishes;
+    - republished at once after a simulated audiod restart.
 - **Validation.** Coefficients are published only if every value is finite and every
   biquad is stable.
 - **Bypass.** While the status block shows bypass:
-  - audiod plays Source around the EQ and the solver is frozen;
-  - each bypass change resets the window and H(f) and drops the next 2 hops.
+  - audiod plays Source around the EQ and the solver is frozen. The solver is also frozen
+    until the status block has been read once;
+  - each bypass change resets the window and H(f) and drops the next 2 hops, because the
+    ring trails the status read by up to about one hop.
 - **EQ across restarts.**
   - Gains are saved to `/var/lib/dspunit/eq_gains`: CRC-checked, written to a temp file
     then renamed. Saved at most once a minute after the solver moves them, and on stop.
-  - At start they're restored only if every gain is finite and inside the caps; otherwise
-    the EQ starts flat.
+  - At start they're restored only if every gain is finite and inside the caps and the
+    filter design accepts them. Otherwise the EQ starts flat.
+  - To reset, stop analyzerd and delete the file.
+  - Gains saved for another mic or venue are reused, then corrected at ≤ 1 dB/s per band.
 - **Storage log (mechanism D).** A 1 Hz summary goes to `/var/lib/dspunit/levels.dlog`:
   hops, Source/System RMS and peak, delay, coherence, dropped frames, resets. Each record
   is
@@ -327,6 +399,8 @@ third-party DSP libraries.
   request.
 - **ui server:**
   - Serves one page and a `/ws` WebSocket on port 8080 (at most 8 clients).
+  - Python stdlib only: the Pi has no WebSocket package, and apt is out once the firewall
+    is up.
   - Polls `GET_METERS` at 20 Hz and presets at 1 Hz, and pushes meters to the browser at
     20 Hz.
   - Forwards bypass, preset and ceiling requests to ctld, which validates them.
@@ -336,6 +410,11 @@ third-party DSP libraries.
   - unchanged for 0.5 s → "audiod down";
   - going backwards → "restarted";
   - `ERR 4` → "waiting for audiod".
+
+  A reply that parses fine proves nothing on its own. Why 0.5 s:
+  - it's 5× `STALL_MS` and 10 ui polls;
+  - it absorbs Python pauses and ctld's sampling;
+  - by then audiod has already exited itself.
 
 ## 9. Mechanisms
 - **B, polling instead of interrupts.** The RT loop reads the hardware pointer near each
@@ -365,8 +444,9 @@ third-party DSP libraries.
 | analyzerd → coefficient block | ≤ 1 publish/s, 760 B, gated |
 | ctld → param block | on change, capped at 50/s |
 | audiod → status block | every period, 2000/s |
-| status block → ctld → ui → browser | 20 Hz |
+| status block → ctld → ui → browser | 20 Hz (WebSocket, a few KB/s); control requests at human rate |
 | analyzerd → storage log | 1 record/s |
+| audiod non-RT thread → journald | on events (xruns etc.); target 0 during the soak |
 | every daemon → systemd `WATCHDOG=1` | every 5 s (`WatchdogSec=10`) |
 
 ## 11. The risk: latency
@@ -374,10 +454,17 @@ third-party DSP libraries.
   period × periods + DAC filter delay.
   - audiod's own share is about 1.0 ms (48 frames × 2 at 96 kHz).
   - The USB and converter share isn't ours to control. Third-party measurements of this
-    interface suggest about 6-8 ms in total. That's a planning range; it hasn't been
-    measured on this Pi.
+    interface:
+    - a Linux/JACK test (44.1 kHz, 64-frame periods × 2) reported 6.3-7.7 ms output-only;
+    - a Windows test reported about 8 ms in total, which got *worse* (12 ms) with a
+      smaller buffer.
+
+    So smaller periods don't guarantee lower end-to-end latency once USB and driver
+    buffering dominate. Those tests used a different OS, driver and buffers, so 6-8 ms is
+    a planning range. It hasn't been measured on this Pi.
 - **The analysis adds no output latency.** analyzerd delays its *own copy* of Source to
-  line it up with the mic; nothing is added to the audio path.
+  line it up with the mic; nothing is added to the audio path. A deliberate
+  speaker-alignment delay would be a user setting, not compensation.
 - **The analysis can be slow.** The mic is physically 10-100 ms late anyway, and
   correction is a slow closed loop over seconds.
 - **No lookahead in the limiter.** It's brickwall with instant attack, so it adds no
@@ -389,33 +476,50 @@ third-party DSP libraries.
   - EQ flat (unity biquads);
   - limiter on, −6 dBFS ceiling, instant attack, 50 ms release;
   - bypass off;
-  - output muted.
+  - output muted. While muted, audiod still runs the whole chain and writes zeros, so the
+    self-check below measures the real processed output. analyzerd's gates reject what it
+    captures meanwhile.
 
   A fresh, zeroed buffer slot is never used: it's rejected by validation, either by the
   param block's magic/version check or because a coefficient set with an all-zero band
   is invalid.
-- **Block validation.** A new coefficient set must be finite and stable, with no
-  all-zero band. A new param block must have a finite ceiling ≤ 0 dBFS. A block that
-  fails is dropped and counted, and the current state is kept.
+- **Block validation.**
+  - A new coefficient set must be finite and stable (|a2| < 1, |a1| < 1 + a2), with no
+    all-zero band.
+  - A new param block must pass its magic/version check and have a finite ceiling
+    ≤ 0 dBFS.
+  - A block that fails is dropped and counted, and the current state is kept.
 - **Unmute gate** (MUTED → FADING_IN → LIVE). All three must hold:
   1. both PCMs are locked;
   2. 250 ms of clean periods: no xrun, every sample finite, and the processed output's
      mean under −40 dBFS (a DC check);
+     - the mean is over the whole window, because bass looks like DC over a single
+       0.5 ms period;
+     - while muted and locked, the check re-runs every window until ctld's first param
+       block arrives, so the unmute rests on the latest window;
   3. ctld has published a valid param block since this start, so the user's ceiling is
      in force.
 
   The unmute is a 20 ms linear fade, never a step.
-- **Re-muting.** Any xrun returns to MUTED. A non-finite output sample mutes that period
-  and resets the EQ state.
-- **Mute reason.** The status block carries `mute_state` and a `mute_reason` bitmask, so
-  ctld and ui can show why the output is muted.
+- **Re-muting.**
+  - Any xrun returns to MUTED. Condition 2 re-runs after the relock; condition 3 holds
+    for the life of the process.
+  - A non-finite output sample mutes that period and resets the EQ state.
+  - Re-muting is a step to 0, and a muted period is written as exact zeros.
+- **Mute reason.** The status block carries `mute_state` and a `mute_reason` bitmask
+  (`WAIT_LOCK`, `WAIT_SELFCHECK`, `WAIT_PARAMS`), so ctld and ui can show why the output
+  is muted.
 - **xrun.** Either direction stops and relocks both streams through the start sequence.
-  After 5 failed relocks in a row, audiod exits 11. The xrun is counted and logged from
-  the non-RT thread.
+  - A capture xrun destroys playback's clock reference (implicit feedback). A
+    playback-only xrun takes the same path, so there's one recovery path.
+  - After 5 failed relocks in a row, audiod exits 11.
+  - The xrun is counted and logged from the non-RT thread.
 - **Daemon failures:**
   - **audiod dies:** playback stops within about 1 ms (`stop_threshold`). On a clean
     exit the buffer plays out as silence first. analyzerd, ctld and ui all report the
     outage, and audiod restarts muted.
+    - The UMC202HD has no hardware mute line.
+    - Checked on hardware: no pop on either a clean stop or a `kill -9`.
   - **analyzerd dies:** audio continues on the last coefficients, and systemd restarts
     analyzerd, which restores its saved gains.
   - **ctld dies:** audio continues on the last params. A new audiod would stay muted
@@ -440,6 +544,11 @@ third-party DSP libraries.
   | 22 | RT setup failed (sched, affinity, `mlockall`) | | control socket setup failed | no |
 
   A signal death (SIGSEGV, the watchdog's SIGKILL) restarts.
+  - audiod's 1 includes `-EBUSY` on open: something else holds `hw:`, which can clear on
+    its own.
+  - 10 is `-ENODEV` mid-run. A card absent at start is handled by `BindsTo=`.
+  - 22 counts as configuration: `EPERM` there means the unit lacks `LimitRTPRIO` or
+    `LimitMEMLOCK`.
 
 ## 13. Changes from the problem memo
 - **Dynamics reduced to a limiter.** The memo planned compression, expansion and gating
@@ -476,6 +585,10 @@ third-party DSP libraries.
   for days, not months.
 - **The 100 µs wake-up allowance** before each period's poll is a chosen value, not a
   measured one.
+- **The EQ reaches its target only between the outermost band centres** (112 Hz to
+  7.2 kHz). No filter is centred beyond them, so a correction falls off toward the band
+  edges: with a constant −12 dB target, the response reads about −7.9 dB at 100 Hz and at
+  8 kHz.
 
 ## 15. Repository layout
 ```
@@ -498,6 +611,8 @@ tests/          C unit tests on synthetic in-memory signals
 - **On the Pi:**
   - the RT thread holds `psr 3`, `rtprio 80`, `FF`;
   - PREEMPT_RT is confirmed;
+  - `cyclictest -a 3 -p 90` under `stress-ng` load on cores 0-2 stays well under 100 µs
+    worst case;
   - `/proc/interrupts` shows the xHCI IRQs only on cores 0-1;
   - the firewall answers only the UI port and key-only SSH from the LAN.
 - **Soak:** `tools/soakcheck.py` restarts the units, samples liveness, RSS, fds and

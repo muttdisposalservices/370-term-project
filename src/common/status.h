@@ -1,4 +1,4 @@
-/* The audiod -> ctld status block (ProposedStructure.md §3, resolved_issues.md C10).
+/* The audiod -> ctld status block (ARCHIVE.md/ProposedStructure.md §3, ARCHIVE.md/resolved_issues.md C10).
  * struct status_block is the payload behind the seqlock in /dspunit-status:
  * audiod fills a private copy every period and seqlock_writes it; ctld
  * samples it at 20 Hz, audiod's watchdog thread reads the heartbeat, and

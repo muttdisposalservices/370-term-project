@@ -1,4 +1,4 @@
-/* Sample-format conversion (src/common/pcmfmt.c, plan.md C16). */
+/* Sample-format conversion (src/common/pcmfmt.c, ARCHIVE.md/plan.md C16). */
 #include "test.h"
 #include "pcmfmt.h"
 

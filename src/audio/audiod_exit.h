@@ -1,4 +1,4 @@
-/* audiod exit codes (plan.md F10 (audiod)). 1 is internal, 10-19 restart,
+/* audiod exit codes (ARCHIVE.md/plan.md F10 (audiod)). 1 is internal, 10-19 restart,
  * 20-29 are config errors and are in RestartPreventExitStatus. They avoid
  * 126-127, 128+n (signals) and systemd's own 200-243. */
 #ifndef AUDIOD_EXIT_H

@@ -1,5 +1,5 @@
 /* EQ solver: H(f) band estimates -> the band gains to apply
- * (ProposedStructure.md §4, §7.1). Graded analysis: all ours.
+ * (ARCHIVE.md/ProposedStructure.md §4, §7.1). Graded analysis: all ours.
  *
  * H(f) here is measured against Source run through the applied EQ
  * (analyzerd mirrors it), so gain_db holds room + mic + preamp, never the

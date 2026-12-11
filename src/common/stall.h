@@ -1,4 +1,4 @@
-/* RT-thread stall decision for audiod's watchdog thread (plan.md C14).
+/* RT-thread stall decision for audiod's watchdog thread (ARCHIVE.md/plan.md C14).
  *
  * The watchdog thread reads the status block's heartbeat every few ms and
  * passes it here with CLOCK_MONOTONIC. If the heartbeat hasn't changed for

@@ -104,4 +104,14 @@ Pushing to repo.
 - Updated audiod RT loop and pacing to prevent xruns locking the Pi from running any analysis or dying. Updated tests, passed battery, updated docs. Also updated architecture SVG.
 - Updated soakcheck to also log kernel behavior in a separate file alongside audiod's xrun count + new soakcheck tests for said checks. Passed battery; updated docs. My coding is done, so I'm moving on to the docs.
 - Added draft EVALUATION.md and DESIGN.md. Cut references to other files to condense. Pushed Claude back against the docs and repo and caught an issue in EVALUATION.
-- Added folders to separate my and Aaron's per-partner files.
+- Added folders to separate my and Aaron's per-partner files. Committed.
+- Evaluated plan and structure docs across the repo to cut down on repo bloat. Directed old plans and resolved items etc. into a single log file, and sent current work to final_plan.md.
+- Kept:
+-- CLAUDE, PROBLEM, DESIGN, EVALUATION, both PROMPTLOGs, final_plan
+- Archived:
+-- plan, resolved_issues, BringUpNeeds, ProposedStructure, ShortPlan, issues, OvernightSession, rework, Terminology
+- Deleted:
+-- left-to-do-plan, left-to-do
+- Left for Aaron:
+-- CtldOutline, OsOutline, Components, os/VERIFY, setupGuide, RT-KERNEL-FALLBACK
+- Updated DESIGN.md to include relevant information that used to be assumed to sit in ProposedStructure. Committing new structure and advising Aaron to finish condensing the other files.

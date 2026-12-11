@@ -1,4 +1,4 @@
-/* audiod's startup mute gate (plan.md C11, ProposedStructure.md §5).
+/* audiod's startup mute gate (ARCHIVE.md/plan.md C11, ARCHIVE.md/ProposedStructure.md §5).
  *
  * MUTED -> FADING_IN -> LIVE once all three hold:
  *   (a) locked:       both PCMs locked through the C4 start sequence;
@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SELFCHECK_MS 250u /* H3 resolved at ~0ms settle (issues.md H3); 250ms
+#define SELFCHECK_MS 250u /* H3 resolved at ~0ms settle (ARCHIVE.md/issues.md H3); 250ms
                               not blocked on it, fine as final */
 #define FADE_IN_MS   20u
 #define DC_BOUND     0.01 /* -40 dBFS */

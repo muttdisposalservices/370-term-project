@@ -1,5 +1,5 @@
 /* analyzerd's once-a-second summary and its storage-log payload, v1
- * (plan.md Mechanism D). analyzerd folds every
+ * (ARCHIVE.md/plan.md Mechanism D). analyzerd folds every
  * ring hop into a struct summary, encodes it into one storelog record each
  * second, then resets it.
  *

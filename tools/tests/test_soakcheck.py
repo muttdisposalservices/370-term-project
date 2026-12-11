@@ -1,5 +1,5 @@
 """soakcheck's kernel-rcu and xruns checks, on synthetic journals in the
-line formats seen on the Pi (BringUpNeeds.md §6-8)."""
+line formats seen on the Pi (ARCHIVE.md/BringUpNeeds.md §6-8)."""
 import contextlib
 import io
 import os

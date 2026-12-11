@@ -1,4 +1,4 @@
-/* EQ band gains saved across analyzerd restarts (ProposedStructure.md §4).
+/* EQ band gains saved across analyzerd restarts (ARCHIVE.md/ProposedStructure.md §4).
  *
  * analyzerd saves the gains it last published to <dir>/eq_gains (the
  * StateDirectory) and restores them at startup, so a restart republishes

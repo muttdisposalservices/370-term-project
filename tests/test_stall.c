@@ -1,4 +1,4 @@
-/* RT-thread stall decision (src/common/stall.c, plan.md C14). */
+/* RT-thread stall decision (src/common/stall.c, ARCHIVE.md/plan.md C14). */
 #include "test.h"
 #include "stall.h"
 

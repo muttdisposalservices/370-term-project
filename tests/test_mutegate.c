@@ -1,4 +1,4 @@
-/* Startup mute gate (src/common/mutegate.c, plan.md C11). */
+/* Startup mute gate (src/common/mutegate.c, ARCHIVE.md/plan.md C11). */
 #include "test.h"
 #include "mutegate.h"
 

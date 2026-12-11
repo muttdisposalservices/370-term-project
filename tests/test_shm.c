@@ -1,4 +1,4 @@
-/* Segment lifecycle (src/common/shm.c, resolved_issues.md C12). Uses real
+/* Segment lifecycle (src/common/shm.c, ARCHIVE.md/resolved_issues.md C12). Uses real
  * POSIX shm; every name carries the pid and is unlinked before exit. */
 #define _DEFAULT_SOURCE
 
@@ -302,7 +302,7 @@ static void test_next_gen(void) {
 }
 
 /* The ring shape audiod creates and analyzerd attaches (shm.h,
- * ProposedStructure.md §3). */
+ * ARCHIVE.md/ProposedStructure.md §3). */
 static void test_ring_shape(void) {
     const uint64_t cap = SHM_RING_CAP_FRAMES;
 

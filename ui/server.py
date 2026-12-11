@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ui: the LAN web interface (ProposedStructure.md section 3).
+"""ui: the LAN web interface (ARCHIVE.md/ProposedStructure.md section 3).
 
 It talks only to ctld's Unix socket and never maps shm. Meters, mute state
 and audiod's liveness are pushed to the browser over a WebSocket at 20 Hz.
@@ -41,7 +41,7 @@ from ctld_client import (ERR_NO_STATUS, NAME_RE, SOCKET, CtldConn, CtldError,
 EXIT_OK, EXIT_INTERNAL, EXIT_USAGE, EXIT_LISTEN = 0, 1, 2, 3
 
 PORT = 8080
-POLL_S = 0.05            # 20 Hz, ProposedStructure.md data-flow rates
+POLL_S = 0.05            # 20 Hz, ARCHIVE.md/ProposedStructure.md data-flow rates
 PRESET_EVERY_S = 1.0
 WD_S = 5.0               # WATCHDOG=1, for WatchdogSec=10
 HB_FIRST_S = 30.0        # procstat.h HEARTBEAT_FIRST_NS

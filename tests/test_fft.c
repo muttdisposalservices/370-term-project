@@ -1,4 +1,4 @@
-/* Real-input FFT (src/common/fft.c, plan.md F5). */
+/* Real-input FFT (src/common/fft.c, ARCHIVE.md/plan.md F5). */
 #include "test.h"
 #include "fft.h"
 

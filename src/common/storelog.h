@@ -1,4 +1,4 @@
-/* Append-only, crash-consistent record log on disk (plan.md Mechanism D).
+/* Append-only, crash-consistent record log on disk (ARCHIVE.md/plan.md Mechanism D).
  * analyzerd writes its 1 Hz level/delay summaries here. The payload is
  * opaque, so ctld can reuse the log for presets (CtldOutline.md §6).
  *

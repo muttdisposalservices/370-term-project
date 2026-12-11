@@ -8,7 +8,7 @@ then saves the journal for the window and checks it against the soak
 requirements: timestamped startup, heartbeat at least hourly (liveness, RSS,
 cumulative counts), the fault's detection / degradation / recovery, and an
 orderly end. It also fails on audiod xruns after startup (--xrun-max) and on
-any kernel RCU stall, from a separate kernel.log (BringUpNeeds.md §6-8). Its
+any kernel RCU stall, from a separate kernel.log (ARCHIVE.md/BringUpNeeds.md §6-8). Its
 own observations go to report.txt, kept apart from the journal.
 
     sudo python3 tools/soakcheck.py --duration 3600                   (make soakcheck)
@@ -59,7 +59,7 @@ PEER_LEAD_S = 2   # the peer may log DOWN just before the fault line lands
 RECOVER = "mute state 2"                  # src/audio/main.c watchdog, LIVE
 STALL = "RT thread stalled"               # src/audio/main.c watchdog, the EMERG
 # Kernel RCU stall reports: "rcu_preempt self-detected stall on CPU" and
-# "rcu_preempt detected stalls on CPUs/tasks" (BringUpNeeds.md §6, §8). On
+# "rcu_preempt detected stalls on CPUs/tasks" (ARCHIVE.md/BringUpNeeds.md §6, §8). On
 # this kernel audiod's RT thread can starve rcuc/3 into one; unit journals
 # never carry it, so it is read from `journalctl -k`.
 KERNEL = "kernel"

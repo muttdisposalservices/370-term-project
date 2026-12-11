@@ -1,4 +1,4 @@
-/* Triple buffer (src/common/tbuf.c, resolved_issues.md C8). */
+/* Triple buffer (src/common/tbuf.c, ARCHIVE.md/resolved_issues.md C8). */
 #define _DEFAULT_SOURCE
 
 #include "test.h"

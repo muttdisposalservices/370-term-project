@@ -1,6 +1,6 @@
-/* audiod's output limiter: brickwall peak, no lookahead (plan.md C11). It
+/* audiod's output limiter: brickwall peak, no lookahead (ARCHIVE.md/plan.md C11). It
  * runs on the mono Source signal after the EQ and before the mute gate, and
- * never depends on analyzerd or ctld being alive (ProposedStructure.md §5).
+ * never depends on analyzerd or ctld being alive (ARCHIVE.md/ProposedStructure.md §5).
  *
  * Instant attack: a sample over the ceiling gets exactly the gain that puts
  * it on the ceiling, so the first such sample is clipped to c. That distorts

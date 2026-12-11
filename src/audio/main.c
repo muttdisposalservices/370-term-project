@@ -1,4 +1,4 @@
-/* audiod: the UMC202HD I/O daemon (ProposedStructure.md §1-§5, plan.md).
+/* audiod: the UMC202HD I/O daemon (ARCHIVE.md/ProposedStructure.md §1-§5, ARCHIVE.md/plan.md).
  *
  * Glue only: every algorithm lives in a tested src/common/ module. This
  * file owns ALSA, the two threads, the shm segments and sd_notify.
@@ -11,7 +11,7 @@
  *   - main thread: startup, then the watchdog loop (C14, F2): stall check,
  *     READY=1 / WATCHDOG=1, signals, and all logging.
  *
- * Exit codes are plan.md F10 (audiod_exit.h). */
+ * Exit codes are ARCHIVE.md/plan.md F10 (audiod_exit.h). */
 #define _GNU_SOURCE
 
 #include <errno.h>
@@ -54,9 +54,9 @@
 #define AUDIOD_RT_CPU      3      /* C5 */
 #define AUDIOD_RT_PRIO     80     /* C5 */
 #define AUDIOD_STALL_PERIODS 8    /* hw-pointer wait deadline, in periods: 1
-                                     stormed on the Pi (BringUpNeeds.md §7) */
+                                     stormed on the Pi (ARCHIVE.md/BringUpNeeds.md §7) */
 #define AUDIOD_FIRST_WAIT_NS 50000000ull /* first capture wait after a lock:
-                                     the first URBs take a few ms (plan.md
+                                     the first URBs take a few ms (ARCHIVE.md/plan.md
                                      F1); under STALL_MS so a stuck start
                                      relocks instead of exiting 12 */
 #define AUDIOD_RT_STACK    (256u * 1024u)
@@ -219,7 +219,7 @@ static int relock(int first, int *err) {
 /* Waits up to AUDIOD_STALL_PERIODS for playback room. The USB hw pointer
  * moves in chunks, so it can trail capture briefly; longer means the
  * streams have slipped, which is handled as an xrun (C4). A one-period
- * deadline misread ordinary jitter as a slip (BringUpNeeds.md §7). */
+ * deadline misread ordinary jitter as a slip (ARCHIVE.md/BringUpNeeds.md §7). */
 static int wait_playback(snd_pcm_uframes_t n) {
     uint64_t deadline = now_ns() + AUDIOD_STALL_PERIODS * g_pace.period_ns;
 
@@ -236,10 +236,10 @@ static int wait_playback(snd_pcm_uframes_t n) {
 
 /* Polls until a capture period is available. Bounded, so an avail that
  * sticks under n becomes an ordinary -EPIPE into classify()/relock()
- * instead of a spin that the watchdog ends with exit 12 (resolved_issues.md
+ * instead of a spin that the watchdog ends with exit 12 (ARCHIVE.md/resolved_issues.md
  * "audiod exit 12"). The first wait after a lock gets AUDIOD_FIRST_WAIT_NS:
  * with only AUDIOD_STALL_PERIODS, a slow start would time out every relock
- * and one xrun would never stop (BringUpNeeds.md §7). */
+ * and one xrun would never stop (ARCHIVE.md/BringUpNeeds.md §7). */
 static int wait_capture(snd_pcm_uframes_t n, snd_pcm_sframes_t *out) {
     uint64_t span = g_first_after_lock ? AUDIOD_FIRST_WAIT_NS
                                        : AUDIOD_STALL_PERIODS * g_pace.period_ns;
