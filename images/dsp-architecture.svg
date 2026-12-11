@@ -220,9 +220,9 @@
   <!-- ================= HARDWARE ================= -->
   <rect x="30" y="670" width="590" height="158" rx="6" class="hw"/>
   <text x="325" y="692" class="hb">Behringer UMC202HD</text>
-  <text x="325" y="710" class="hc">class-compliant USB 2.0 · MIDAS preamps · bus-powered · +48V: OFF</text>
+  <text x="325" y="710" class="hc">class-compliant USB 2.0 · MIDAS preamps · bus-powered · +48V: ON (input 2)</text>
   <text x="325" y="727" class="hc">Input 1 (combo XLR/TRS): line = Source ← mixing desk</text>
-  <text x="325" y="744" class="hc">Input 2 (combo XLR/TRS): mic preamp ≈ 50-60 dB = System ← dynamic mic (needs no +48V)</text>
+  <text x="325" y="744" class="hc">Input 2 (combo XLR/TRS): mic preamp ≈ 50-60 dB = System ← AT2020 condenser mic (+48V)</text>
   <text x="325" y="761" class="hc">Output L/R (balanced 1/4" TRS, not XLR) → TRS→XLR adapters → PA / speakers</text>
   <text x="325" y="778" class="hc it">internal ADC/DAC share one clock — Source/System stay sample-aligned</text>
   <text x="325" y="795" class="hc it">implicit feedback: playback follows capture's clock, so capture starts first</text>
