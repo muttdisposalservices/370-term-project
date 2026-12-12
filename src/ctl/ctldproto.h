@@ -23,7 +23,7 @@
  *   ERR <code> <message>
  *   PRESET <name> BYPASS <0|1> CEILING <dbfs>
  *   METERS <peak_source> <peak_system> <peak_out> <gain_min> <xruns>
- *          <heartbeat> <mute_state> <mute_reason> <window>
+ *          <heartbeat> <mute_state> <mute_reason> <window> <bypass>
  *   PRESETS <name1> <name2> ...
  *
  * Doubles are formatted with %.17g, which round-trips any double exactly. */

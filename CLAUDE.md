@@ -2,7 +2,7 @@
 ## Commands
 - Build: ‘make‘ Cross/deploy: ‘make deploy PI=pi@<host>‘
 - Tests: ‘make test‘ Sanitizers: ‘make asan‘ Valgrind: ‘make memcheck‘
-- Soak sanity: ‘make soakcheck‘ (1-hour miniature of the 48h run)
+- Soak sanity: ‘make soakcheck PI=pi@<host>‘ (1-hour miniature of the 48h run)
 - A change is DONE only when build, test, and asan pass. Show output.
 ## Hard constraints
 - The PRODUCT makes no network calls except serving its own LAN

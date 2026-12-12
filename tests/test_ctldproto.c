@@ -167,10 +167,11 @@ static void test_fmt_meters(void) {
     st.gain_min = 1.0;
     st.mute_state = 2;
     st.mute_reason = 0;
+    st.bypass = 1;
 
     int n = ctld_proto_fmt_meters(buf, sizeof(buf), &st);
     TEST_CHECK(n > 0);
-    TEST_CHECK(strcmp(buf, "METERS 0.5 0.25 0.125 1 4 123 2 0 7") == 0);
+    TEST_CHECK(strcmp(buf, "METERS 0.5 0.25 0.125 1 4 123 2 0 7 1") == 0);
 
     TEST_EQ(ctld_proto_fmt_meters(NULL, sizeof(buf), &st), -EINVAL);
     TEST_EQ(ctld_proto_fmt_meters(buf, sizeof(buf), NULL), -EINVAL);

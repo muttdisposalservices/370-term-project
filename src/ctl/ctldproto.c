@@ -173,10 +173,10 @@ int ctld_proto_fmt_meters(char *buf, size_t bufsz, const struct status_block *st
         return -EINVAL;
     int n = snprintf(buf, bufsz,
                      "METERS %.17g %.17g %.17g %.17g %" PRIu64 " %" PRIu64
-                     " %" PRIu32 " %" PRIu32 " %" PRIu64,
+                     " %" PRIu32 " %" PRIu32 " %" PRIu64 " %" PRIu32,
                      st->peak_source, st->peak_system, st->peak_out,
                      st->gain_min, st->xruns, st->heartbeat, st->mute_state,
-                     st->mute_reason, st->meter_window);
+                     st->mute_reason, st->meter_window, st->bypass);
     if (n < 0 || (size_t)n >= bufsz)
         return -EINVAL;
     return n;

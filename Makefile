@@ -5,7 +5,10 @@
 # Tests:         make test
 # Sanitizers:    make asan
 # Valgrind:      make memcheck
-# Soak sanity:   make soakcheck          (1-hour miniature of the 48h run)
+# Soak sanity:   make soakcheck PI=pi@<host> [SOAK_S=3600] [SOAK_ARGS=...]
+#                (runs tools/soakcheck.py on the Pi against the installed
+#                units, then fetches the report; make soakfetch PI=... SOAK=
+#                <stamp> re-fetches one already-finished run)
 # Cross/deploy:  make deploy PI=pi@<host> (cross-builds, rsyncs bin/ + os/ +
 #                systemd/ to the Pi; copy-only -- it prints the install/
 #                restart commands to run yourself over ssh, it does not run
@@ -105,7 +108,7 @@ else
 $(info skipping analyzerd: analysis/main.c doesn't exist yet)
 endif
 
-.PHONY: all test asan memcheck soakcheck deploy cross check-pi clean \
+.PHONY: all test asan memcheck soakcheck soakfetch deploy cross check-pi clean \
         audiod ctld analyzerd
 
 # -include above (needed so .d files are read before pattern rules below) would
@@ -200,14 +203,33 @@ memcheck: $(TEST_BINS)
 		exit $$status; \
 	fi
 
-# --- 1-hour soak sanity (needs real daemons; reads status via ctld's
-# GET_METERS socket reply, not shm directly; stub until audiod/analyzerd/ctld exist) ---
-soakcheck: all
-	@if [ -z "$(strip $(ALL_TARGETS))" ]; then \
-		echo "nothing to soak yet"; \
-	else \
-		python3 tools/soakcheck.py --duration 3600 --bin-dir $(BIN_NATIVE); \
+# --- Soak run: tools/soakcheck.py only soaks the installed systemd units on
+# the Pi (see its --bin-dir note), so this runs it there as root via a
+# transient unit (so a dropped ssh doesn't end a 48 h run), then fetches the
+# result. soakfetch alone re-fetches/re-prints an already-finished run. ---
+SOAK_S    ?= 3600
+SOAK_ARGS ?=
+
+soakcheck: check-pi
+	@stamp=$$(date -u +%Y%m%dT%H%M%SZ); \
+	ssh $(PI) 'mkdir -p $(DEPLOY_STAGING)/tools $(DEPLOY_STAGING)/soak' && \
+	rsync -av tools/soakcheck.py $(PI):$(DEPLOY_STAGING)/tools/ && \
+	ssh -t $(PI) "sudo systemd-run --unit=dspunit-soakcheck --collect --wait \
+	  /usr/bin/python3 -u $(DEPLOY_STAGING)/tools/soakcheck.py --duration $(SOAK_S) \
+	  $(SOAK_ARGS) --out $(DEPLOY_STAGING)/soak/$$stamp" && \
+	ssh $(PI) "sudo chown -R \$$(whoami):\$$(whoami) $(DEPLOY_STAGING)/soak/$$stamp" && \
+	$(MAKE) soakfetch PI=$(PI) SOAK=$$stamp
+
+soakfetch: check-pi
+	@if [ -z "$(SOAK)" ]; then \
+		echo "SOAK is not set -- usage: make soakfetch PI=pi@<host> SOAK=<stamp>" >&2; \
+		exit 1; \
 	fi
+	@mkdir -p build/soak
+	rsync -av $(PI):$(DEPLOY_STAGING)/soak/$(SOAK) build/soak/
+	@echo ""
+	@sed -n '/^== verdicts/,/^$$/p' build/soak/$(SOAK)/report.txt
+	@! grep -q '^FAIL ' build/soak/$(SOAK)/report.txt
 
 # --- Cross build for the Pi (aarch64) ---
 $(CROSS_DIR)/obj/%.o: %.c
@@ -243,26 +265,33 @@ deploy: check-pi cross
 		echo "nothing to deploy yet -- no daemon sources exist" >&2; \
 		exit 1; \
 	fi
-	ssh $(PI) 'mkdir -p $(DEPLOY_STAGING)/bin $(DEPLOY_STAGING)/os $(DEPLOY_STAGING)/systemd'
+	ssh $(PI) 'mkdir -p $(DEPLOY_STAGING)/bin $(DEPLOY_STAGING)/os $(DEPLOY_STAGING)/systemd $(DEPLOY_STAGING)/ui $(DEPLOY_STAGING)/tools'
 	rsync -av $(CROSS_TARGETS) $(PI):$(DEPLOY_STAGING)/bin/
 	rsync -av os/ $(PI):$(DEPLOY_STAGING)/os/
 	rsync -av systemd/ $(PI):$(DEPLOY_STAGING)/systemd/
+	rsync -av ui/ $(PI):$(DEPLOY_STAGING)/ui/
+	rsync -av tools/storelog_dump.py $(PI):$(DEPLOY_STAGING)/tools/
 	@echo ""
 	@echo "Copied to $(PI):$(DEPLOY_STAGING)/. Nothing on the Pi was restarted."
 	@echo "To install and activate, run on the Pi (or: ssh $(PI) '...'):"
 	@echo "  # /etc/sysusers.d/ doesn't exist by default on Raspberry Pi OS Lite --"
 	@echo "  # confirmed on real hardware (audioPiCS370, 2026-12-03); mkdir -p the rest too,"
 	@echo "  # it's a no-op where they already exist."
-	@echo "  sudo mkdir -p /etc/sysusers.d /etc/udev/rules.d /usr/local/bin /usr/local/sbin /etc/systemd/system"
+	@echo "  sudo mkdir -p /etc/sysusers.d /etc/udev/rules.d /usr/local/bin /usr/local/sbin /usr/local/lib/dspunit /etc/systemd/system"
 	@echo "  sudo install -m755 $(DEPLOY_STAGING)/os/rt-tune.sh /usr/local/sbin/rt-tune.sh"
 	@echo "  sudo cp $(DEPLOY_STAGING)/bin/* /usr/local/bin/"
+	@echo "  sudo rm -rf /usr/local/lib/dspunit/ui"
+	@echo "  sudo cp -r $(DEPLOY_STAGING)/ui /usr/local/lib/dspunit/ui"
 	@echo "  sudo cp $(DEPLOY_STAGING)/systemd/*.service /etc/systemd/system/"
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/udev/rules.d/*.rules /etc/udev/rules.d/"
 	@echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/sysusers.d/*.conf /etc/sysusers.d/"
 	@echo "  sudo systemd-sysusers"
 	@echo "  sudo systemctl daemon-reload"
-	@echo "  sudo systemctl enable --now rt-tune.service audiod analyzerd ctld"
+	@echo "  sudo systemctl enable --now rt-tune.service audiod analyzerd ctld ui"
+	@echo ""
+	@echo "  # storelog_dump.py --follow is a manual operator tool, not a service --"
+	@echo "  # run it from $(DEPLOY_STAGING)/tools/storelog_dump.py as needed."
 	@echo ""
 	@echo "  sudo cp $(DEPLOY_STAGING)/os/sshd_config.d/*.conf /etc/ssh/sshd_config.d/"
 	@echo "  sudo systemctl reload sshd"
@@ -279,9 +308,9 @@ deploy: check-pi cross
 	@echo "  # Verify with os/VERIFY.md's journald checklist item -- after a REAL reboot,"
 	@echo "  # not just this restart, journalctl --list-boots must show >=2 boots."
 	@echo ""
-	@echo "  # TODO: fill in LAN_SUBNET/UI_PORT CHANGEME placeholders in os/nftables.conf"
-	@echo "  # before applying -- keep a console/physical session open, a bad rule can"
-	@echo "  # lock out the only SSH path (see os/VERIFY.md)"
+	@echo "  # TODO: narrow LAN_SUBNET to the demo network in os/nftables.conf (UI_PORT"
+	@echo "  # is already set to 8080) before applying -- keep a console/physical"
+	@echo "  # session open, a bad rule can lock out the only SSH path (see os/VERIFY.md)"
 	@echo "  # Only enable this after the RT kernel is already installed+held via apt --"
 	@echo "  # this firewall drops outbound, so apt won't work once it's on"
 	@echo "  # (bootstrap-before-firewall ordering: ARCHIVE.md/ProposedStructure.md §2, ARCHIVE.md/plan.md C7)"

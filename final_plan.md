@@ -30,58 +30,34 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
    (BringUpNeeds §8). Recheck after item 1: some earlier "power-offs" may have been the
    RCU-stall reboot loop. `power_reset` and `usb_over_current_detected` read all zeros so
    far.
-4. **Bypass in METERS.** `ctld_proto_fmt_meters` (src/ctl/ctldproto.c:171) doesn't emit
-   `st->bypass` yet.
-   - Add it, then restart all three daemons together after the deploy, because an old
-     reader rejects the 88 B block.
-   - On the Pi, `SET_BYPASS 1` should show `EQ frozen (bypass)` in analyzerd's STATUS and
-     stop the publish count.
-   - `SET_BYPASS 0` should resume the solver after its ~5.5 s warm-up.
-5. **`make soakcheck` / `make soakfetch`.** The Makefile:199 stub runs locally with
-   `--bin-dir`, but soakcheck has to run on the Pi as root against the installed units.
-   - Usage: `make soakcheck PI=pi@<host> [SOAK_S=3600] [SOAK_ARGS=...]`. Drop the `all`
-     dependency and `--bin-dir`.
-   - Copy the tool:
-     - `ssh $(PI) mkdir -p ~/dspunit-deploy/tools ~/dspunit-deploy/soak`;
-     - rsync `tools/soakcheck.py` into `tools/`.
-   - Run it in a transient unit, so a dropped ssh doesn't end a 48 h run:
-     ```
-     ssh -t $(PI) "sudo systemd-run --unit=dspunit-soakcheck --collect --wait \
-       /usr/bin/python3 -u ~/dspunit-deploy/tools/soakcheck.py --duration $(SOAK_S) \
-       $(SOAK_ARGS) --out ~/dspunit-deploy/soak/<stamp>"
-     ```
-     Then `sudo chown -R` the soak dir back to the ssh user.
-   - rsync `soak/<stamp>` into `build/soak/`. Print the `== verdicts` block of
-     `report.txt`, and fail on any `FAIL` line. This already picks up `kernel.log` and the
-     `kernel-rcu`/`xruns` verdicts.
-   - `make soakfetch PI=... SOAK=<stamp>` runs only the fetch and the verdicts.
-   - Update CLAUDE.md's Commands line to show `PI=`.
-6. **ui wiring:**
-   - New `systemd/ui.service`:
-     - `Type=notify`, `WatchdogSec=10`;
-     - `After=`/`Wants=ctld.service`, `Restart=on-failure`,
-       `RestartPreventExitStatus=2 3`;
-     - `User=dspui`;
-     - `ExecStart=/usr/bin/python3 -u <install>/ui/server.py`.
-
-     ui already sends READY=1, sends WATCHDOG=1 every 5 s, and logs a heartbeat at 30 s
-     and then every 10 min. Its exit codes: 0 stop, 1 internal, 2 args/page, 3 can't
-     listen.
-   - `make deploy`: rsync `ui/` (with `ui/static/`) and `tools/storelog_dump.py`. Deploy
-     currently ships only bin/, os/ and systemd/.
-7. **Firewall and SSH, before the demo:**
+4. **Hardware-verify three already-coded, not-yet-run-on-the-Pi changes:**
+   - **Bypass in METERS** (`ctldproto.c`, `tools/soakcheck.py`): code done, `make test`/
+     `make asan` pass, but never run against ctld on the Pi. `SET_BYPASS 1` should show
+     `EQ frozen (bypass)` in analyzerd's STATUS and stop the publish count; `SET_BYPASS 0`
+     should resume the solver after its ~5.5 s warm-up.
+   - **`make soakcheck`/`make soakfetch`:** Makefile targets written and dry-run/syntax
+     checked only (`make -n`); never actually ssh'd to a Pi. Run a short soak
+     (`SOAK_S=300` or so) end to end once there's a safe window. **Don't run this while
+     item 1's RT-loop validation is still live** -- `soakcheck.py`'s default `--fault kill`
+     sends `systemctl kill -s KILL audiod`, which would clobber that run.
+   - **ui wiring** (`systemd/ui.service`, `make deploy` now ships `ui/` and
+     `tools/storelog_dump.py`, installs to `/usr/local/lib/dspunit/ui`): written and
+     dry-run checked (`make -n deploy`) only. Needs a real `make deploy` + install +
+     `systemctl enable --now ui` on the Pi, then confirm the page loads over the LAN on
+     port 8080 and that bypass from the page gives `EQ frozen (bypass)` (Hazel item 3).
+5. **Firewall and SSH, before the demo:**
    - narrow `LAN_SUBNET` to the demo network;
    - enable nftables and tick the four unchecked os/VERIFY.md items (ruleset, LAN,
      off-LAN, outbound);
    - deploy key-only SSH with Hazel's key added (password auth is still on today).
-8. **Measurements:**
+6. **Measurements:**
    - **C17:** re-measure input 2's gain with the AT2020 (46.76 dB so far, against a
      50-60 dB spec), and measure input 1.
    - **H2:** DAC→ADC loopback latency, to replace the 6-8 ms planning range.
    - **C13 unplug:** confirm the restart after exit 10 is dropped while the device is
      inactive, and that it doesn't count toward `StartLimitBurst`.
    - Heartbeat `rss_kb=`/`fds=` for analyzerd, ctld and ui on the Pi (EVALUATION §2).
-9. **Optional:**
+7. **Optional:**
    - drop the dead `nohz_full=3 rcu_nocbs=3` from `os/cmdline.txt`; this kernel ignores
      both, and `isolcpus=3` stays;
    - persist ctld's bypass/ceiling across a ctld restart. This is now documented as a
@@ -108,15 +84,14 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
    - So far the mic heard the output ~40 dB below Source, the delay was never trusted, and
      coherence stayed NaN (EVALUATION §3).
    - Fix the mic placement or gain, rerun, and capture convergence.
-2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 5) on the shipped config.
+2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 4) on the shipped config.
    Then fill EVALUATION §2/§6's soak gaps: RSS/CPU trend and hourly heartbeats.
 3. **DESIGN vs. the deployed system.** Each of these must either land or get a DESIGN §14
    limitation line before submission:
    - §3 says nftables serves UI port 8080 and key-only SSH. The `UI_PORT` config value is
-     now 8080, but nftables itself and key-only SSH still aren't enabled (Aaron items 6-7).
+     now 8080, but nftables itself and key-only SSH still aren't enabled (Aaron item 5).
    - §4 lists ui among the supervised processes, but there's no `ui.service` (Aaron
-     item 6).
-4. **Doc cleanup:** done.
+     item 4).
 
 ## Notes
 - **Card:** `hw:CARD=U192k`.
@@ -151,7 +126,7 @@ Everything removed is still at commit d2a58c9.
 | ARCHIVE.md | **new** | verbatim parts listed below; cited from code as `ARCHIVE.md/<old file> <section>` |
 | ProposedStructure.md | → ARCHIVE part 1 | DESIGN.md was built from it; its remaining rationale and derivations were folded into DESIGN.md (2026-12-10) |
 | discrepancies/plan.md | → ARCHIVE part 2 | decision record behind the C1-F11 IDs, cited ~36× in code |
-| discrepancies/issues.md | → ARCHIVE part 3 | its open items are Aaron items 10-11; keeps the C17 partial measurements and the legend |
+| discrepancies/issues.md | → ARCHIVE part 3 | its open items are Aaron items 6-7; keeps the C17 partial measurements and the legend |
 | discrepancies/resolved_issues.md | → ARCHIVE part 4 | dated evidence per closed item, cited ~17× in code |
 | discrepancies/BringUpNeeds.md | → ARCHIVE part 5 | raw hardware logs behind EVALUATION §4/§5 (RCU stall, xrun storm) |
 | discrepancies/OvernightSession-2026-12-09.md | → ARCHIVE part 6 | confidence ratings and commit list; power-loss item is Aaron item 3 |

@@ -72,6 +72,8 @@ KV_RE = re.compile(r"\b([A-Za-z_]\w*)=(\d+)\b")
 LINE_RE = re.compile(r"^(\S+)\s+\S+\s+([^\s\[:]+)(?:\[(\d+)\])?:\s?(.*)$")
 UNIT_MSG_RE = re.compile(r"^([\w@.-]+)\.service: (.*)$")
 EXIT_RE = re.compile(r"Main process exited, code=(\w+), status=(\S+)")
+# METERS fields in order (ctldproto.h). get_meters() also accepts a 10th,
+# bypass, now that ctld_proto_fmt_meters appends it.
 METERS = ("peak_source", "peak_system", "peak_out", "gain_min", "xruns",
           "heartbeat", "mute_state", "mute_reason", "window")
 
@@ -461,7 +463,11 @@ def get_meters(path):
         err(f"{path}: {e.strerror or e}")
         return None
     toks = buf.decode("ascii", "replace").split()
-    if len(toks) != len(METERS) + 1 or toks[0] != "METERS":
+    if toks and toks[0] == "METERS" and len(toks) == len(METERS) + 2:
+        names = METERS + ("bypass",)
+    elif toks and toks[0] == "METERS" and len(toks) == len(METERS) + 1:
+        names = METERS
+    else:
         err(f"{path}: unexpected reply {buf[:80]!r}")
         return None
     try:
@@ -469,7 +475,7 @@ def get_meters(path):
     except ValueError:
         err(f"{path}: unparsable reply {buf[:80]!r}")
         return None
-    return dict(zip(METERS, vals))
+    return dict(zip(names, vals))
 
 
 class Soak:

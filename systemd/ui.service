@@ -1,0 +1,15 @@
+[Unit]
+Description=ui: dspunit LAN web ui
+After=ctld.service
+Wants=ctld.service
+
+[Service]
+Type=notify
+WatchdogSec=10
+Restart=on-failure
+RestartPreventExitStatus=2 3
+User=dspui
+ExecStart=/usr/bin/python3 -u /usr/local/lib/dspunit/ui/server.py
+
+[Install]
+WantedBy=multi-user.target
