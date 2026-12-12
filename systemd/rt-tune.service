@@ -1,6 +1,5 @@
 [Unit]
 Description=RT tuning for the Source-vs-System DSP unit (IRQ affinity, governor)
-Documentation=file:ProposedStructure.md
 Conflicts=irqbalance.service
 
 [Service]

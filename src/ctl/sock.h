@@ -1,4 +1,4 @@
-/* ctld's Unix domain socket server (CtldOutline.md §4): accept/read/write
+/* ctld's Unix domain socket server (DESIGN.md §8): accept/read/write
  * framing for ui connections only -- no request parsing (ctldproto.h) or
  * state (ctldstate.h) lives here.
  *
@@ -8,7 +8,7 @@
  * (inactive clients get an inert fd -1 entry), so the caller can always
  * index pfds[1 + i] for client i without hunting for it.
  *
- * Protocol framing: one request/response per line (CtldOutline.md §7).
+ * Protocol framing: one request/response per line (DESIGN.md §8).
  * sock_server_service() hands the caller one complete, NUL-terminated line
  * at a time (CR stripped, LF consumed) and must be called again on the same
  * client while it keeps returning 1, since more than one line can arrive in

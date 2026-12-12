@@ -1,1 +1,3 @@
 # CS-370 Term Project Reflection - Aaron
+
+Claude is very good at knowing the commands and writing out simple codes it is also a very good reviewer and can easily parse large chucks of code or whoole repositories for consistency or simple bugs. Though it does have a fdifficult time with complex bugs and tends to get repetotve and stale when used for too long or when stuck. It is definantly best to use this as a tool but it works better with careful guideance and planning and is far less complicated of less documented tsks on its own

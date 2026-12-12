@@ -11,7 +11,7 @@
 # hardcoding the value.
 #
 # Nothing else added: no hardware evidence exists for any onboard-audio or
-# USB-power setting (Components.md:37 flags USB bus-power as unverified).
+# USB-power setting (DESIGN.md §2 flags USB bus-power as unverified).
 # Add lines here only once real dmesg/hardware evidence justifies them
 # (CLAUDE.md).
 [pi5]

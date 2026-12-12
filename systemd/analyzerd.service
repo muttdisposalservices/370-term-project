@@ -1,6 +1,5 @@
 [Unit]
 Description=analyzerd: Source-vs-System analysis daemon
-Documentation=file:ProposedStructure.md
 After=audiod.service
 Wants=audiod.service
 

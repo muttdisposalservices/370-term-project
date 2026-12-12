@@ -1,6 +1,5 @@
 [Unit]
 Description=ctld: control daemon
-Documentation=file:CtldOutline.md
 After=audiod.service
 Wants=audiod.service
 

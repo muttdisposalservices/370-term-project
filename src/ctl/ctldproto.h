@@ -1,13 +1,13 @@
-/* ctld's line-based socket protocol (CtldOutline.md §7). Pure parsing and
+/* ctld's line-based socket protocol (DESIGN.md §8). Pure parsing and
  * formatting only -- no socket I/O, so this is unit-testable without a
- * running daemon (CtldOutline.md §8's testability split: the socket/
- * event-loop glue stays in src/ctl/main.c and friends).
+ * running daemon (the socket/event-loop glue stays in src/ctl/main.c and
+ * friends).
  *
  * Wire format: one ASCII line per request/response, verb first, arguments
  * space-separated, no JSON. The caller strips the trailing LF before
  * parsing and adds it back after formatting; these functions never see or
  * emit it. A preset name is 1-CTLD_NAME_MAX characters of [A-Za-z0-9_-],
- * which keeps it safe to use later as a filename (CtldOutline.md §6) and
+ * which keeps it safe to use later as a filename (DESIGN.md §14) and
  * unambiguous to re-parse out of a response line.
  *
  * Requests:

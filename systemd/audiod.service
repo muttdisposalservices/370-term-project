@@ -2,7 +2,7 @@
 Description=audiod: UMC202HD I/O daemon
 BindsTo=dev-umc202hd.device
 After=dev-umc202hd.device
-Wants=rt-tune.service
+Requires=rt-tune.service
 After=rt-tune.service
 
 [Service]

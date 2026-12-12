@@ -82,7 +82,7 @@ config, not C logic. Every item below must be checked with pasted real output
       hardware, not just inferred from kernel version -- confirmed by forcing a fresh USB
       probe (`sudo dmesg -C`, unplug/replug the interface, `dmesg`) on
       `linux-image-rpi-v8-rt` 6.18.50+rpt-rpi-v8-rt: the message never appears, even on a
-      genuinely new enumeration (new USB device number assigned). See Components.md/
+      genuinely new enumeration (new USB device number assigned). See DESIGN.md §2 /
       ProposedStructure.md §1.
 - [x] RT kernel package was installed via apt and held *before* `nftables` was ever
       enabled (plan.md C7) -- confirmed via real shell history

@@ -1,4 +1,4 @@
-/* ctld's Unix domain socket framing (src/ctl/sock.c, CtldOutline.md §4). Uses
+/* ctld's Unix domain socket framing (src/ctl/sock.c, DESIGN.md §8). Uses
  * real AF_UNIX sockets under a fresh mkdtemp directory ($TMPDIR or /tmp),
  * removed before exit -- same convention as test_storelog.c. The test plays
  * "ui": it connects(), send()s and recv()s with plain blocking sockets

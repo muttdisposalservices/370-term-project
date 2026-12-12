@@ -44,7 +44,7 @@ int sock_server_open(struct sock_server *srv, const char *path) {
      * same "mode is a deliberate decision, not whatever umask gives" rule
      * as the shm segments). 0660 group-rw: ui runs as dspui, a member of
      * the dspunit group, and reaches only this socket -- never shm,
-     * storelog or eqstore (CtldOutline.md §7). */
+     * storelog or eqstore (DESIGN.md §8). */
     if (chmod(path, 0660) != 0) {
         r = -errno;
         close(fd);

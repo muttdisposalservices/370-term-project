@@ -107,7 +107,7 @@
   <text x="32" y="659" class="t">Set the mic-preamp gain (UMC202HD input 2 MIDAS preamp,</text>
   <text x="32" y="677" class="t">front-panel knob) so normal SPL lands near -20 dBFS.</text>
   <text x="32" y="695" class="t">VERIFY exact headroom against the UMC202HD's preamp spec</text>
-  <text x="32" y="713" class="t">(50-60 dB gain needed -- see Components.md).</text>
+  <text x="32" y="713" class="t">(50-60 dB gain needed -- see DESIGN.md §2).</text>
 
   <!-- ================= POWER ================= -->
   <line x1="20" y1="760" x2="900" y2="760" stroke="#d1d5db" stroke-width="1"/>

@@ -1,6 +1,6 @@
 /* Append-only, crash-consistent record log on disk (ARCHIVE.md/plan.md Mechanism D).
  * analyzerd writes its 1 Hz level/delay summaries here. The payload is
- * opaque, so ctld can reuse the log for presets (CtldOutline.md §6).
+ * opaque, so ctld can reuse the log for presets (DESIGN.md §14).
  *
  * On disk, every field is little-endian and serialised byte by byte:
  *   off 0   u32 magic  STORELOG_MAGIC

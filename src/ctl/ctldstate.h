@@ -1,9 +1,9 @@
-/* ctld's in-memory preset/param state (CtldOutline.md §4, "params.c"). Pure
- * logic, no sockets or shm, so it's unit-testable (CtldOutline.md §8).
+/* ctld's in-memory preset/param state (DESIGN.md §8, "params.c"). Pure
+ * logic, no sockets or shm, so it's unit-testable.
  *
  * Presets are seeded once at startup and fixed for the life of the process:
  * the wire protocol (ctldproto.h) has no create/save-preset request, and
- * on-disk preset persistence is still an open item (CtldOutline.md §6), not
+ * on-disk preset persistence is still an open item (DESIGN.md §14), not
  * a committed decision. ctld_state_init seeds exactly one preset,
  * "default", matching param_default()'s values.
  *

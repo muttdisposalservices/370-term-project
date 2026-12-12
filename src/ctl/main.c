@@ -1,4 +1,4 @@
-/* ctld: the control daemon (CtldOutline.md, ProposedStructure.md §3).
+/* ctld: the control daemon (DESIGN.md §8, ProposedStructure.md §3).
  *
  * Glue only: request parsing/formatting (ctldproto.c) and the in-memory
  * preset/param state (ctldstate.c) are pure and tested; socket framing
@@ -9,13 +9,13 @@
  * single-threaded daemons goes in the unit file, not code). One poll() loop
  * multiplexes the control socket, a signalfd for SIGTERM/SIGINT (kept
  * blocked at the process level the whole time, so there's no handler and no
- * default-disposition race -- just a readable fd), and a 20 Hz tick
- * (CtldOutline.md §3) for sampling the status block, retrying/repairing the
- * shm attachments, publishing a changed param block (capped at 50/s), and
+ * default-disposition race -- just a readable fd), and a 20 Hz tick for
+ * sampling the status block, retrying/repairing the shm attachments,
+ * publishing a changed param block (capped at 50/s), and
  * the systemd watchdog.
  *
  * ctld only ATTACHES to shm, never creates a segment, and never exits over
- * shm *state* (CtldOutline.md §9, ProposedStructure.md §5): absent, wrong
+ * shm *state* (DESIGN.md §6, ProposedStructure.md §5): absent, wrong
  * size, or a restarted audiod are all retried/handled in place, the same as
  * analyzerd. The sole shm-related exit is a permission error (config, not
  * state). On -ESTALE from tbuf_publish (audiod restarted), ctld reattaches
@@ -55,7 +55,7 @@
 
 #define NS_PER_S            1000000000ull
 #define CTLD_TICK_MS        50           /* poll() timeout: the 20 Hz tick (ProposedStructure.md §3) */
-#define CTLD_ATTACH_NS      (100ull * 1000000ull) /* shm attach retry (CtldOutline.md §9) */
+#define CTLD_ATTACH_NS      (100ull * 1000000ull) /* shm attach retry (DESIGN.md §6) */
 #define CTLD_REPLACED_NS    (1ull * NS_PER_S)     /* shm_seg_replaced check, at most once/s (§9) */
 #define CTLD_PUBLISH_MIN_NS (20ull * 1000000ull)  /* param publish cap: 50/s (§3) */
 #define CTLD_HEARTBEAT_PUBLISH_NS (1ull * NS_PER_S) /* force a republish attempt at
@@ -329,7 +329,7 @@ static void check_param_replaced(uint64_t now) {
     }
 }
 
-/* Publishes the full current state (CtldOutline.md §3: ctld is the sole
+/* Publishes the full current state (DESIGN.md §8: ctld is the sole
  * producer and always republishes in full, never a delta). */
 static void publish_param(uint64_t now) {
     struct param_block p;
@@ -611,8 +611,8 @@ int main(int argc, char **argv) {
 
     /* Kept blocked for the life of the process; only ever consumed via the
      * signalfd below, so there is no handler and no default-disposition
-     * race (CtldOutline.md's style: no handlers, synchronous signal
-     * handling, same as audiod/analyzerd's sigtimedwait). */
+     * race (no handlers, synchronous signal handling, same as
+     * audiod/analyzerd's sigtimedwait). */
     sigemptyset(&sigs);
     sigaddset(&sigs, SIGTERM);
     sigaddset(&sigs, SIGINT);
