@@ -3652,4 +3652,46 @@ Things to clean up: none. The seqlock was the last unclear term and is now settl
 
 # Evidence after 2026-12-10
 
-None yet.
+## 2026-12-11, `audioPiCS370` -- final hardware session before submission
+
+- **RT-loop fix (2026-12-10, widened `AUDIOD_STALL_PERIODS`) confirmed on hardware,
+  twice:** zero `rcu_preempt` stalls across a 1h+ continuous run, and again after a full
+  `stop`/`enable --now` cycle of all five units with the UMC still plugged in. Both runs:
+  `xruns=0` from the first heartbeat, RT thread `3 80 FF`. See EVALUATION §4/§6.
+- **The 2026-12-09 "intermittent power loss" is very likely the same RCU-stall/watchdog
+  mechanism, not a power or brownout issue, and is now very likely also fixed.** All 8
+  boots (-9..-2) from that crash loop: 6 of 8 share an identical "heartbeat at uptime=30s,
+  then total silence" fingerprint, and one of those 6 directly caught `rcu: INFO:
+  rcu_preempt self-detected stall on CPU` right before the silence. Consistent with the
+  stall starving systemd's own watchdog ping, so `bcm2835-wdt` (1-minute timeout)
+  force-resets with no graceful shutdown -- indistinguishable from a power loss from the
+  outside (`power_reset`/`usb_over_current_detected` clean every time) but isn't one. See
+  EVALUATION §6.
+- **`ui.service` installed, enabled and live:** `curl localhost:8080` returns 200; closes
+  DESIGN §4's gap.
+- **`bypass` added as `METERS`' 10th field (`ctldproto.c`), confirmed live** via a raw
+  `GET_METERS` call.
+- **`make soakcheck`/`make soakfetch` confirmed working end to end:** a 20-minute run
+  (fault `kill` on audiod at t=400s) came back all `PASS` -- startup, heartbeats,
+  fault-detect/degrade/recover, orderly-end, zero xrun growth, zero kernel RCU stalls.
+  An earlier 5-minute dry run surfaced one expected `FAIL` (`fault-recover`, because
+  analyzerd/ctld's 10-minute heartbeat cadence can't produce a second heartbeat in a
+  5-minute window) -- explained, not a defect; resolved by using a longer duration.
+- **C13 (unplug) confirmed:** `audiod` exits 10 on device loss; `BindsTo=
+  dev-umc202hd.device` held the unit inactive for the full 26s the UMC stayed
+  unplugged (no restart attempt logged); it started clean once replugged, with no
+  `StartLimitBurst` message. See EVALUATION §4.
+- **Heartbeat `rss_kb=`/`fds=` captured for all four units** (audiod/analyzerd/ctld from
+  the soak run above; ui from its own hourly heartbeat over ~1h uptime). No fd growth in
+  any of them. See EVALUATION §2.
+- **ctld bypass/ceiling persistence (new `src/ctl/ctldstore.c`/`.h`) is code complete**:
+  `make test`/`make asan` pass (new `tests/test_ctldstore.c`). Not confirmed on hardware
+  before submission.
+- **Demo evidence under systemd: partially confirmed.** `ctld` publishing is live and
+  climbing (`systemctl status ctld`). EQ convergence and the "EQ gains restored" restart
+  line remain blocked on "Both" item 1 (mic placement/gain) -- `storelog_dump.py
+  --follow` showed `coh: nan` throughout, consistent with analyzerd's own "too few
+  coherent bands".
+- **Not done before submission, out of time:** C17 (input 1's gain, and re-measuring
+  input 2), H2 (DAC->ADC loopback latency), nftables/key-only SSH, the full 48h soak, and
+  the mic placement/gain fix for the EQ loop. See DESIGN §14 and EVALUATION §6.

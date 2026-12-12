@@ -44,6 +44,7 @@
 #include "ctld_exit.h"
 #include "ctldproto.h"
 #include "ctldstate.h"
+#include "ctldstore.h"
 #include "param.h"
 #include "procstat.h"
 #include "seqlock.h"
@@ -69,6 +70,7 @@ static struct {
     int sigfd;
     struct sock_server srv;
     struct ctld_state state;
+    const char *dir; /* $STATE_DIRECTORY, or NULL: bypass/ceiling don't persist */
 
     /* audiod -> ctld status block: we only read it */
     struct shm_seg status_seg;
@@ -95,7 +97,7 @@ static struct {
     uint64_t start_ns;
     uint64_t requests; /* socket requests handled, since start */
 
-    uint64_t lim_status, lim_param, lim_misc; /* rate-limited log lines */
+    uint64_t lim_status, lim_param, lim_misc, lim_save; /* rate-limited log lines */
 } g;
 
 __attribute__((format(printf, 2, 3)))
@@ -353,13 +355,26 @@ static void publish_param(uint64_t now) {
 /* Protocol glue: ctldproto.c <-> ctldstate.c                             */
 /* ===================================================================== */
 
+/* Best-effort: a disk hiccup is logged (rate-limited), never fails the
+ * client's request. No-op if $STATE_DIRECTORY wasn't set (g.dir NULL). */
+static void save_state(uint64_t now) {
+    int r;
+
+    if (!g.dir)
+        return;
+    r = ctldstore_save(g.dir, g.state.bypass, g.state.ceiling_dbfs);
+    if (r != 0 && limit(&g.lim_save, now))
+        logmsg(SD_ERR, "state save %s/%s: %s", g.dir, CTLDSTORE_NAME, strerror(-r));
+}
+
 /* Parses line and formats exactly one response into resp (resp_sz bytes).
  * Returns resp's formatted length, or a negative ctldproto.h error (which
  * the caller turns into a generic internal-error reply -- not expected in
  * normal use, since resp_sz is always SOCK_LINE_MAX and every name/preset
  * ctld formats back is one it already validated on the way in). A
- * successful SET_* marks the param block for republishing. */
-static int handle_request(const char *line, char *resp, size_t resp_sz) {
+ * successful SET_* marks the param block for republishing and saves
+ * bypass/ceiling to $STATE_DIRECTORY, if set (ctldstore.h). */
+static int handle_request(const char *line, char *resp, size_t resp_sz, uint64_t now) {
     struct ctld_request req;
     struct param_block p;
     char name[CTLD_NAME_MAX + 1];
@@ -380,6 +395,7 @@ static int handle_request(const char *line, char *resp, size_t resp_sz) {
             return ctld_proto_fmt_err(resp, resp_sz, CTLD_ERR_UNKNOWN_PRESET,
                                       "no such preset");
         g.need_publish = 1;
+        save_state(now);
         return ctld_proto_fmt_ok(resp, resp_sz);
 
     case CTLD_REQ_SET_BYPASS:
@@ -387,6 +403,7 @@ static int handle_request(const char *line, char *resp, size_t resp_sz) {
             return ctld_proto_fmt_err(resp, resp_sz, CTLD_ERR_INVALID_VALUE,
                                       "bad bypass value");
         g.need_publish = 1;
+        save_state(now);
         return ctld_proto_fmt_ok(resp, resp_sz);
 
     case CTLD_REQ_SET_CEILING:
@@ -394,6 +411,7 @@ static int handle_request(const char *line, char *resp, size_t resp_sz) {
             return ctld_proto_fmt_err(resp, resp_sz, CTLD_ERR_INVALID_VALUE,
                                       "bad ceiling value");
         g.need_publish = 1;
+        save_state(now);
         return ctld_proto_fmt_ok(resp, resp_sz);
 
     case CTLD_REQ_GET_METERS:
@@ -489,7 +507,7 @@ static int run(void) {
                 r = sock_server_service(&g.srv, i, line, sizeof line);
                 if (r <= 0)
                     break;
-                n = handle_request(line, resp, sizeof resp);
+                n = handle_request(line, resp, sizeof resp, now);
                 if (n < 0)
                     snprintf(resp, sizeof resp, "ERR %d internal", CTLD_ERR_BAD_REQUEST);
                 pr = sock_server_reply(&g.srv, i, resp);
@@ -550,6 +568,25 @@ static void usage(const char *argv0) {
 static const char *runtime_dir(void) {
     static char buf[PATH_MAX];
     const char *s = getenv("RUNTIME_DIRECTORY");
+    size_t n;
+
+    if (!s)
+        return NULL;
+    n = strcspn(s, ":");
+    if (n == 0 || n >= sizeof buf)
+        return NULL;
+    memcpy(buf, s, n);
+    buf[n] = '\0';
+    return buf;
+}
+
+/* First ':'-separated entry of $STATE_DIRECTORY, or NULL. Unlike
+ * analyzerd's StateDirectory (required, for the graded storelog), this one
+ * is optional: bypass/ceiling persistence is "do only if wanted"
+ * (final_plan.md), so a NULL here just means ctld runs as it always has. */
+static const char *state_dir(void) {
+    static char buf[PATH_MAX];
+    const char *s = getenv("STATE_DIRECTORY");
     size_t n;
 
     if (!s)
@@ -627,6 +664,30 @@ int main(int argc, char **argv) {
     }
 
     ctld_state_init(&g.state);
+
+    g.dir = state_dir();
+    if (!g.dir) {
+        logmsg(SD_INFO, "no StateDirectory=: bypass/ceiling will not persist "
+               "across a restart");
+    } else {
+        uint32_t bypass;
+        double ceiling;
+        int r2 = ctldstore_load(g.dir, &bypass, &ceiling);
+
+        if (r2 == 0) {
+            ctld_state_set_bypass(&g.state, bypass);
+            ctld_state_set_ceiling(&g.state, ceiling);
+            logmsg(SD_INFO, "restored bypass=%u ceiling=%.1f dBFS from %s/%s",
+                   bypass, ceiling, g.dir, CTLDSTORE_NAME);
+        } else if (r2 == -ENOENT) {
+            logmsg(SD_INFO, "no saved state in %s: starting from preset "
+                   "defaults", g.dir);
+        } else {
+            logmsg(SD_WARNING, "saved state %s/%s: %s: starting from preset "
+                   "defaults", g.dir, CTLDSTORE_NAME,
+                   r2 == -EINVAL ? "invalid file" : strerror(-r2));
+        }
+    }
 
     r = sock_server_open(&g.srv, path);
     if (r < 0) {

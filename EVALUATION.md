@@ -1,7 +1,9 @@
 # Evaluation
 
-The 48-hour soak was not run before submission (see §6). Every figure below comes from a
-dated hardware run on the Pi (`audioPiCS370`) or from a test in this repo.
+The full 48-hour soak was not run before submission (see §6), but `make soakcheck`/
+`make soakfetch` (a 1-hour-miniature harness around the same checks) is confirmed working
+end to end on hardware as of 2026-12-11. Every figure below comes from a dated hardware
+run on the Pi (`audioPiCS370`) or from a test in this repo.
 
 ## 1. Latency/timing distributions, idle vs. loaded CPU
 - **RT scheduling jitter:** `os/rt-busycheck.c` ran at SCHED_FIFO 80 on core 3 for 180 s
@@ -28,12 +30,24 @@ dated hardware run on the Pi (`audioPiCS370`) or from a test in this repo.
   thread.
 - **audiod RSS:** 6460 kB and 5 fds at 30 s.
 - **analyzerd, ctld, ui:** each logs `rss_kb=`/`fds=` in its heartbeat (30 s after
-  start, then every 10 min), but no hardware figures were captured for this report.
-- **Throughout a soak:** not available, because the soak was not run.
-  `tools/soakcheck.py` records per-unit RSS and fd samples and the heartbeat RSS trend
-  when it runs.
-- **audiod after the 2026-12-10 per-period sleep:** CPU use should drop below 100%.
-  Not measured.
+  start, then every 10 min).
+- **Throughout a 20-minute `make soakcheck` run (2026-12-11, `audioPiCS370`, with an
+  audiod kill/restart fault injected at t=400s), observer samples every 10 s:**
+  - **audiod:** rss_kb flat at 6460, fds flat at 5, for the whole run (both the original
+    and the post-fault instance).
+  - **analyzerd:** rss_kb 3940 -> 7072 in the first ~30 s (one-time warm-up), flat for
+    ~18 min, then one step to 8432 around t=1115s and flat there -- a step, not a climb;
+    fds flat at 5 throughout.
+  - **ctld:** rss_kb flat at ~2172, fds flat at 6, for the whole run.
+  - No fd growth in any of the three over 20 minutes; `tools/soakcheck.py`'s own
+    `xruns`/`kernel-rcu`/fault-recovery verdicts all `PASS` (final_plan.md).
+- **ui, from its own heartbeat (2026-12-11, same boot, ~1 h of uptime, `journalctl -u
+  ui.service`):** rss_kb 24340 -> 24364 (a ~24 kB drift over an hour, not a leak), fds
+  flat at 8, `clients=0` throughout (no browser open), `polls` climbing steadily (~1/s,
+  its ctld poll rate).
+- **audiod after the 2026-12-10 per-period sleep:** CPU use should drop below 100%
+  (replacing the busy-poll figure above). Not measured -- the soak run above captured
+  RSS/fds, not a CPU-time sample.
 
 ## 3. Domain-specific metric: acoustic delay estimation (GCC-PHAT) and coherence
 - **Synthetic signals**:
@@ -66,13 +80,26 @@ dated hardware run on the Pi (`audioPiCS370`) or from a test in this repo.
     tail.
   - A real power pull left the data intact, with a clean record boundary and no gap in
     the sequence.
-- **USB device loss and return.** audiod exits on the lost device, and systemd restarts
-  it once the card re-enumerates (`BindsTo=`):
+- **USB device loss and return (C13), confirmed 2026-12-11.** audiod exits 10 on the
+  lost device; `BindsTo=dev-umc202hd.device` holds the unit inactive the whole time the
+  device is gone (no restart attempt is logged), and it starts cleanly again once the
+  card re-enumerates, without tripping `StartLimitBurst`:
   ```
   Dec 09 00:21:29 audiod[772]: audiod: close playback: No such device
   Dec 09 00:21:29 audiod[772]: audiod: close capture: No such device
   Dec 09 00:25:27 audiod[1243]: audiod: capture: S32_LE, 96000 Hz, period 48, buffer 96
   ```
+  Reconfirmed 2026-12-11 on `audioPiCS370`, including the "dropped while inactive" half
+  that the 2026-12-09 excerpt above doesn't show directly:
+  ```
+  19:46:33 audiod[18619]: audiod: RT thread exit 10 (device lost): No such device
+  19:46:33 systemd[1]: Stopped audiod.service - audiod: UMC202HD I/O daemon.
+  [no restart attempt logged for 26s, while the device stayed unplugged]
+  19:46:59 systemd[1]: Starting audiod.service - audiod: UMC202HD I/O daemon...
+  19:47:00 systemd[1]: Started audiod.service - audiod: UMC202HD I/O daemon.
+  ```
+  `systemctl status` afterward read `active (running)`, not `failed`, and no excerpt
+  shows systemd's "start request repeated too quickly" `StartLimitBurst` message.
 - **Unplanned fault found on hardware: an xrun storm.** A one-period capture deadline
   turned every relock into another xrun:
   ```
@@ -85,8 +112,9 @@ dated hardware run on the Pi (`audioPiCS370`) or from a test in this repo.
   [28.652021] kernel: rcu: INFO: rcu_preempt self-detected stall on CPU
   [28.652184] kernel: CPU: 3 UID: 985 PID: 852 Comm: audiod ...
   ```
-  It was addressed in code on 2026-12-10 with a per-period sleep. Not yet verified on
-  hardware.
+  Fixed on 2026-12-10 (widened `AUDIOD_STALL_PERIODS`, a per-period sleep) and confirmed
+  on hardware 2026-12-11: `journalctl -k | grep rcu_preempt` empty across a 1 h+
+  continuous run and again after a full stop/restart cycle of all five units.
 - **ui liveness on `kill -9` of audiod (lab box, scratch audiod).** The outage was
   detected about 0.6 s after the kill:
   ```
@@ -134,19 +162,31 @@ dated hardware run on the Pi (`audioPiCS370`) or from a test in this repo.
   blocking audiod.
 
 ## 6. Evaluation limitations
-- **No 48-hour soak was run**, so there is no soak RSS/CPU trend and no hourly heartbeat
-  log. `tools/soakcheck.py` is ready for it; it now also fails on kernel RCU stalls and
-  on xrun growth.
-- **The 2026-12-10 RT-loop fix is unverified on the Pi.** It covers the per-period sleep
-  and the deadlines, and passes the lab-box `make test` and `make asan`.
-- **Not measured:** output-path latency, and CPU/RSS for analyzerd, ctld and ui on
+- **No full 48-hour soak was run**, so there is no multi-day RSS/CPU trend. The harness
+  itself (`tools/soakcheck.py` via `make soakcheck`/`make soakfetch`) is confirmed working
+  end to end on hardware (2026-12-11, a 20-minute run, all verdicts `PASS` including a
+  live audiod kill/restart fault, zero xrun growth and zero kernel RCU stalls) -- running
+  it for the real 48 h is what's left.
+- **The 2026-12-10 RT-loop fix is confirmed on the Pi (2026-12-11):** zero
+  `rcu_preempt` stalls across a 1 h+ continuous run and again after a full stop/restart
+  cycle of all five units, with the UMC still plugged in and live (§4).
+- **Not measured:** output-path latency (H2), input 1's preamp gain (C17), and CPU-time
+  (as opposed to RSS/fds, which are now measured, §2) for analyzerd, ctld and ui on
   hardware.
 - **Closed EQ loop not demonstrated on hardware.** The mic didn't hear the output, so
   coherence stayed NaN (§3).
 - **Timing results are threshold counts, not full histograms.** They're gaps over
-  100 µs across 180 s windows. Hardware runs lasted between 30 s and 49 min. Blocking was
-  not benchmarked against polling.
+  100 µs across 180 s windows. Hardware runs lasted between 30 s and over an hour. Blocking
+  was not benchmarked against polling.
 - **The mic preamp measured 46.76 dB**, below the 50-60 dB spec. Input 1 was never
   measured.
-- **The Pi lost power intermittently, cause unknown.** No register or log evidence was
-  found.
+- **An intermittent reboot pattern seen 2026-12-09, initially read as power loss, is
+  very likely the same RCU-stall/watchdog mechanism as the RT-loop bug above, not a
+  power or brownout issue.** All 8 boots from that crash loop were pulled on 2026-12-11:
+  6 of 8 share an identical "clean heartbeat at uptime=30s, then total silence"
+  fingerprint, and one of those 6 directly caught `rcu: INFO: rcu_preempt
+  self-detected stall on CPU` right before the silence -- consistent with the stall
+  starving systemd's own watchdog ping, so the hardware watchdog (`bcm2835-wdt`, 1-minute
+  timeout) force-resets with no graceful shutdown, which looks identical to a power loss
+  from outside (`power_reset`/`usb_over_current_detected` clean every time) but isn't
+  one. Given the RT-loop fix above now holds clean, this is very likely already fixed.

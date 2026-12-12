@@ -393,10 +393,12 @@ third-party DSP libraries.
     ≤ 0 dBFS.
 - **Presets:** resolved inside ctld. Today there is one, `default` (bypass off, −6 dBFS
   ceiling).
-- **Restart behaviour:** ctld re-reads nothing on restart, so it republishes the default
-  preset. After an audiod restart it reattaches on `-ESTALE` and republishes its current
-  state, at least once a second, so a restart is noticed without waiting for a user
-  request.
+- **Restart behaviour:** ctld saves bypass/ceiling to `$STATE_DIRECTORY` (`ctldstore.c`)
+  on every successful `SET_BYPASS`/`SET_CEILING`/`SET_PRESET`, and restores them at
+  startup, so its own restart under `Restart=on-failure` no longer silently drops them
+  (code complete 2026-12-11; not yet confirmed on hardware, §14). After an audiod
+  restart it reattaches on `-ESTALE` and republishes its current state, at least once a
+  second, so a restart is noticed without waiting for a user request.
 - **ui server:**
   - Serves one page and a `/ws` WebSocket on port 8080 (at most 8 clients).
   - Python stdlib only: the Pi has no WebSocket package, and apt is out once the firewall
@@ -576,8 +578,9 @@ third-party DSP libraries.
 - **The mic preamp measured 46.76 dB of gain range**, below the 50-60 dB target.
 - **Delay range:** the search covers 100 ms of total delay, an acoustic path of about
   32 m. A longer room needs a larger search range.
-- **ctld does not persist bypass or ceiling** across its own restart. It comes back on
-  the default preset.
+- **ctld's bypass/ceiling persistence (§8) is code complete but not yet confirmed on
+  hardware.** `make test`/`make asan` pass; the Pi-side check (set bypass, kill/restart
+  ctld, confirm it comes back as set) was not run before submission.
 - **Sub-bass and the DC check:** a sustained loud sub-bass tone (e.g. 22 Hz at −6 dBFS)
   can fail the unmute DC check every window. The output then stays muted, which is the
   safe direction.
@@ -589,6 +592,17 @@ third-party DSP libraries.
   7.2 kHz). No filter is centred beyond them, so a correction falls off toward the band
   edges: with a constant −12 dB target, the response reads about −7.9 dB at 100 Hz and at
   8 kHz.
+- **`nftables` and key-only SSH are not enabled on the deployed Pi**, though `UI_PORT`
+  (8080, §3) is already set. Password SSH is still on. Not done before submission.
+- **The closed EQ loop was not demonstrated on hardware.** The mic heard the output
+  ~40-60 dB below Source, so coherence stayed NaN and the solver never moved
+  (EVALUATION §3) -- a mic placement/gain issue, not a code defect.
+- **The full 48-hour soak was not run.** `make soakcheck`/`make soakfetch` is confirmed
+  working end to end on hardware (a 20-minute run, all verdicts `PASS`, EVALUATION §6);
+  the real 48 h run and its RSS/CPU trend were not done before submission.
+- **Input 1's preamp gain was never measured** (input 2 measured 46.76 dB above);
+  earlier attempts used ambient room noise as the test signal, which doesn't reach a
+  wired line input. Not done before submission.
 
 ## 15. Repository layout
 ```
@@ -606,7 +620,7 @@ tests/          C unit tests on synthetic in-memory signals
 ```
 
 ## 16. Verification
-- **Unit tests:** `make test`, `make asan` and `make memcheck` (26 C test binaries).
+- **Unit tests:** `make test`, `make asan` and `make memcheck` (27 C test binaries).
   ui's and tools' Python suites run under `unittest`.
 - **On the Pi:**
   - the RT thread holds `psr 3`, `rtprio 80`, `FF`;
