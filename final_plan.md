@@ -14,50 +14,41 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
 
 ## Aaron
 
-1. **Hardware run of the 2026-12-10 RT-loop fix.** Pull, `make deploy`, install audiod and
-   restart it. Run for ≥30 min with a live signal, then send:
-   - `journalctl -k -b 0 | grep rcu_preempt`, which should be empty;
-   - audiod heartbeat lines, where `xruns=` should stay flat after startup;
-   - `ps -eLo pid,tid,psr,rtprio,cls,comm | grep audiod`, which should show `3 80 FF`.
+**2026-12-11, confirmed on hardware (`audioPiCS370`), both across a 1h+ continuous run and
+a fresh `stop`/`enable --now` cycle of all five units with the UMC still plugged in:**
+`journalctl -k -b 0 | grep rcu_preempt` stayed empty, audiod's heartbeat held `xruns=0`
+from its first heartbeat, and `ps` showed the RT thread as `3 80 FF` -- the 2026-12-10
+RT-loop fix (widened `AUDIOD_STALL_PERIODS`) holds under a live signal. This closes the
+item that was blocking EVALUATION §2/§4/§6 (Hazel item 2) and DESIGN §4's `ui.service`
+gap (ui.service is now installed, enabled, and answering `200` on port 8080). Also
+confirmed live: `GET_METERS` now returns the 10th `bypass` field.
 
-   If xruns rise, send them. `PACE_WAKE_NS` (100 µs, src/common/pace.h) is a proposed
-   value, not a measured one. This run unblocks EVALUATION §2/§4/§6.
-2. **Demo evidence under systemd:**
+1. **Demo evidence under systemd:**
    - `storelog_dump.py --follow`;
    - STATUS lines showing EQ convergence with ctld publishing;
    - after convergence, `systemctl restart analyzerd`, which should log "EQ gains restored".
-3. **Intermittent power loss.** Pull boots -9..-2 from the 2026-12-09 crash loop in full
-   (BringUpNeeds §8). Recheck after item 1: some earlier "power-offs" may have been the
-   RCU-stall reboot loop. `power_reset` and `usb_over_current_detected` read all zeros so
-   far.
-4. **Hardware-verify three already-coded, not-yet-run-on-the-Pi changes:**
-   - **Bypass in METERS** (`ctldproto.c`, `tools/soakcheck.py`): code done, `make test`/
-     `make asan` pass, but never run against ctld on the Pi. `SET_BYPASS 1` should show
-     `EQ frozen (bypass)` in analyzerd's STATUS and stop the publish count; `SET_BYPASS 0`
-     should resume the solver after its ~5.5 s warm-up.
-   - **`make soakcheck`/`make soakfetch`:** Makefile targets written and dry-run/syntax
-     checked only (`make -n`); never actually ssh'd to a Pi. Run a short soak
-     (`SOAK_S=300` or so) end to end once there's a safe window. **Don't run this while
-     item 1's RT-loop validation is still live** -- `soakcheck.py`'s default `--fault kill`
-     sends `systemctl kill -s KILL audiod`, which would clobber that run.
-   - **ui wiring** (`systemd/ui.service`, `make deploy` now ships `ui/` and
-     `tools/storelog_dump.py`, installs to `/usr/local/lib/dspunit/ui`): written and
-     dry-run checked (`make -n deploy`) only. Needs a real `make deploy` + install +
-     `systemctl enable --now ui` on the Pi, then confirm the page loads over the LAN on
-     port 8080 and that bypass from the page gives `EQ frozen (bypass)` (Hazel item 3).
-5. **Firewall and SSH, before the demo:**
+2. **Intermittent power loss.** Pull boots -9..-2 from the 2026-12-09 crash loop in full
+   (BringUpNeeds §8). Recheck now that the RT-loop fix is confirmed (below): some earlier
+   "power-offs" may have been the RCU-stall reboot loop. `power_reset` and
+   `usb_over_current_detected` read all zeros so far.
+3. **`make soakcheck`/`make soakfetch`:** Makefile targets written, dry-run/syntax checked
+   (`make -n`), and the `GET_METERS` wire format they depend on is now confirmed live (see
+   below) -- but the targets themselves have never actually been run end to end against a
+   Pi. Run a short soak (`SOAK_S=300` or so) once there's a window where restarting audiod
+   mid-run (`soakcheck.py`'s default `--fault kill`) is acceptable.
+4. **Firewall and SSH, before the demo:**
    - narrow `LAN_SUBNET` to the demo network;
    - enable nftables and tick the four unchecked os/VERIFY.md items (ruleset, LAN,
      off-LAN, outbound);
    - deploy key-only SSH with Hazel's key added (password auth is still on today).
-6. **Measurements:**
+5. **Measurements:**
    - **C17:** re-measure input 2's gain with the AT2020 (46.76 dB so far, against a
      50-60 dB spec), and measure input 1.
    - **H2:** DAC→ADC loopback latency, to replace the 6-8 ms planning range.
    - **C13 unplug:** confirm the restart after exit 10 is dropped while the device is
      inactive, and that it doesn't count toward `StartLimitBurst`.
    - Heartbeat `rss_kb=`/`fds=` for analyzerd, ctld and ui on the Pi (EVALUATION §2).
-7. **Optional:**
+6. **Optional:**
    - drop the dead `nohz_full=3 rcu_nocbs=3` from `os/cmdline.txt`; this kernel ignores
      both, and `isolcpus=3` stays;
    - persist ctld's bypass/ceiling across a ctld restart. This is now documented as a
@@ -71,11 +62,11 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
 ## Hazel
 
 1. Write `Hazel/REFLECTION.md`.
-2. After Aaron's item 1, update EVALUATION:
+2. Now that the RT-loop fix is confirmed on hardware (above), update EVALUATION:
    - §2: audiod CPU with the per-period sleep;
-   - §4: RCU fix verified, or not;
+   - §4: RCU fix verified;
    - §6.
-3. Run ui on the Pi once `ui.service` exists. Bypass from the page should give
+3. `ui.service` is now installed and running on the Pi. Bypass from the page should give
    `EQ frozen (bypass)`.
 
 ## Both
@@ -84,14 +75,14 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
    - So far the mic heard the output ~40 dB below Source, the delay was never trusted, and
      coherence stayed NaN (EVALUATION §3).
    - Fix the mic placement or gain, rerun, and capture convergence.
-2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 4) on the shipped config.
+2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 3) on the shipped config.
    Then fill EVALUATION §2/§6's soak gaps: RSS/CPU trend and hourly heartbeats.
 3. **DESIGN vs. the deployed system.** Each of these must either land or get a DESIGN §14
    limitation line before submission:
    - §3 says nftables serves UI port 8080 and key-only SSH. The `UI_PORT` config value is
-     now 8080, but nftables itself and key-only SSH still aren't enabled (Aaron item 5).
-   - §4 lists ui among the supervised processes, but there's no `ui.service` (Aaron
-     item 4).
+     now 8080, but nftables itself and key-only SSH still aren't enabled (Aaron item 4).
+   - §4 lists ui among the supervised processes -- `ui.service` now exists and is running
+     (confirmed above).
 
 ## Notes
 - **Card:** `hw:CARD=U192k`.
@@ -126,10 +117,10 @@ Everything removed is still at commit d2a58c9.
 | ARCHIVE.md | **new** | verbatim parts listed below; cited from code as `ARCHIVE.md/<old file> <section>` |
 | ProposedStructure.md | → ARCHIVE part 1 | DESIGN.md was built from it; its remaining rationale and derivations were folded into DESIGN.md (2026-12-10) |
 | discrepancies/plan.md | → ARCHIVE part 2 | decision record behind the C1-F11 IDs, cited ~36× in code |
-| discrepancies/issues.md | → ARCHIVE part 3 | its open items are Aaron items 6-7; keeps the C17 partial measurements and the legend |
+| discrepancies/issues.md | → ARCHIVE part 3 | its open items are Aaron items 5-6; keeps the C17 partial measurements and the legend |
 | discrepancies/resolved_issues.md | → ARCHIVE part 4 | dated evidence per closed item, cited ~17× in code |
 | discrepancies/BringUpNeeds.md | → ARCHIVE part 5 | raw hardware logs behind EVALUATION §4/§5 (RCU stall, xrun storm) |
-| discrepancies/OvernightSession-2026-12-09.md | → ARCHIVE part 6 | confidence ratings and commit list; power-loss item is Aaron item 3 |
+| discrepancies/OvernightSession-2026-12-09.md | → ARCHIVE part 6 | confidence ratings and commit list; power-loss item is Aaron item 2 |
 | discrepancies/ShortPlan.md | → ARCHIVE part 7 | its open items, specs and notes are all above; archived because older entries cite it |
 | rework.md | → ARCHIVE part 8 | spec sources and links; its B entry is stale (rcuc/3), see DESIGN §9/§13 |
 | Terminology.md | → ARCHIVE part 9 | glossary |
