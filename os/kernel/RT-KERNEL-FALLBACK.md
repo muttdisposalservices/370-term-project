@@ -10,7 +10,7 @@ If that fails or doesn't show PREEMPT_RT, build from source:
 
 1. Clone the kernel source (confirm current branch/tag on-device -- do not assume a version).
 2. `ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make bcm2712_rt_defconfig`
-   (RT is in-tree since 6.12 -- no patches needed, ProposedStructure.md §2).
+   (RT is in-tree since 6.12 -- no patches needed, ARCHIVE.md/ProposedStructure.md §2).
 3. `ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- make -j$(nproc) Image.gz modules dtbs`
 4. Install modules/Image/dtbs per Raspberry Pi's kernel-building docs for the Pi 5.
 5. Reboot, then verify:

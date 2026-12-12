@@ -7,7 +7,7 @@ config, not C logic. Every item below must be checked with pasted real output
 ## Known gaps, not solved by the current os/ files
 
 - **Persistent journal across reboot: RESOLVED (2026-12-09), confirmed on real
-  hardware.** See discrepancies/BringUpNeeds.md §3/§5-6 for the history: the
+  hardware.** See ARCHIVE.md/BringUpNeeds.md §3/§5-6 for the history: the
   hand-applied drop-in on the Pi previously needed a full reboot to take effect
   after being set, for a reason never nailed down, and wasn't tracked in the repo.
   `os/journald.conf.d/99-persistent.conf` (`Storage=persistent`) is now tracked and
@@ -27,12 +27,11 @@ config, not C logic. Every item below must be checked with pasted real output
   `172.16.0.0/12`, `192.168.0.0/16`) deliberately, since the unit is still moving between
   development networks with different subnets each time -- **narrow this to the real
   deployment subnet before the final demo** (confirm via `ip -4 addr show` at that
-  location; today's test network was `10.0.0.0/24`). `UI_PORT` is still a placeholder
-  (`0`) -- `ui/` (Hazel's) hasn't picked a listen port yet, so this can't be set solo;
-  needs a sync before `nftables` can actually be enabled.
+  location; today's test network was `10.0.0.0/24`). `UI_PORT` is set to `8080`, matching
+  `ui/server.py`'s fixed listen port (DESIGN.md §8).
 - **`rt-tune.sh` can't affinity-move every IRQ -- by design limitation, not a bug, left
   as-is on purpose (confirmed 2026-10-29):** it attempts every IRQ in `/proc/interrupts`
-  (ProposedStructure.md §2: "moves to cores 0-1 along with every other IRQ"), and a fixed
+  (ARCHIVE.md/ProposedStructure.md §2: "moves to cores 0-1 along with every other IRQ"), and a fixed
   subset always fails with "could not set affinity" -- irqs 9, 11-13 (vgic/kvm
   timers/arch_timer), 33-36 (arm-pmu), 162-164 (i2c), and 169-181 (HDMI/VC4 display, power
   button). The timer/pmu ones are genuinely per-CPU interrupts with no single owner to
@@ -75,7 +74,7 @@ config, not C logic. Every item below must be checked with pasted real output
 - [x] `os/rt-tune.sh` re-run twice produces no errors (idempotency) -- confirmed, two
       consecutive runs produced identical output.
 - [x] Real `/proc/interrupts` paste confirms the xHCI IRQ(s) land on CPU0/CPU1 and that
-      RP1's affinity is settable for them (plan.md C6) -- confirmed for both xHCI IRQs
+      RP1's affinity is settable for them (ARCHIVE.md/plan.md C6) -- confirmed for both xHCI IRQs
       (130, 135). See the "Known gaps" section above for the other IRQs that can't be
       moved -- expected, not a bug.
 - [x] UMC202HD's "clock source N is not valid" USB quirk is actually closed on this
@@ -83,9 +82,9 @@ config, not C logic. Every item below must be checked with pasted real output
       probe (`sudo dmesg -C`, unplug/replug the interface, `dmesg`) on
       `linux-image-rpi-v8-rt` 6.18.50+rpt-rpi-v8-rt: the message never appears, even on a
       genuinely new enumeration (new USB device number assigned). See DESIGN.md §2 /
-      ProposedStructure.md §1.
+      ARCHIVE.md/ProposedStructure.md §1.
 - [x] RT kernel package was installed via apt and held *before* `nftables` was ever
-      enabled (plan.md C7) -- confirmed via real shell history
+      enabled (ARCHIVE.md/plan.md C7) -- confirmed via real shell history
       (`history | grep -nE "apt (install|mark)|nft"`): line 3 is
       `sudo apt install linux-image-rpi-v8-rt`, and **no `nft` command has ever been run
       on this Pi** -- `os/nftables.conf` hasn't been enabled yet at all, so the required
@@ -108,5 +107,5 @@ config, not C logic. Every item below must be checked with pasted real output
       17 boots listed (`-16` through `0`); boot `-1` ends and boot `0` begins exactly
       at the `sudo reboot` just performed, and the journal for every prior boot back to
       `2026-12-08 20:51` is still retrievable. File path confirms `/var/log/journal/`,
-      not `/run/log/journal/`. This is the item BringUpNeeds.md §3/§5-6 never got to
+      not `/run/log/journal/`. This is the item ARCHIVE.md/BringUpNeeds.md §3/§5-6 never got to
       confirm reliably -- now closed with real evidence.

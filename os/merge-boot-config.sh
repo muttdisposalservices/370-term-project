@@ -11,7 +11,7 @@
 #
 # What it does and why:
 #   - cmdline.txt must stay a single line. Appending os/cmdline.txt's
-#     fragment (isolcpus=3 nohz_full=3 rcu_nocbs=3, ProposedStructure.md §2,
+#     fragment (isolcpus=3 nohz_full=3 rcu_nocbs=3, ARCHIVE.md/ProposedStructure.md §2,
 #     reserves core 3 for audiod) blindly on every run would duplicate it on
 #     each re-run; this checks first and only appends once.
 #   - config.txt's Pi 5 firmware defaults to booting kernel_2712.img, not an

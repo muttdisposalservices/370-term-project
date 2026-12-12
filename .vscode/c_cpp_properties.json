@@ -2,19 +2,17 @@
     "version": 4,
     "configurations": [
         {
-            "name": "WSL-Linux",
+            "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/src/common",
                 "${workspaceFolder}/src/ctl",
-                "${workspaceFolder}/analysis",
-                "\\\\wsl.localhost\\Ubuntu\\usr\\include",
-                "\\\\wsl.localhost\\Ubuntu\\usr\\include\\x86_64-linux-gnu",
-                "\\\\wsl.localhost\\Ubuntu\\usr\\lib\\gcc\\x86_64-linux-gnu\\**"
+                "${workspaceFolder}/analysis"
             ],
             "defines": [
                 "_GNU_SOURCE",
                 "_DEFAULT_SOURCE"
             ],
+            "compilerPath": "/usr/bin/gcc",
             "cStandard": "c17",
             "cppStandard": "c++17",
             "intelliSenseMode": "linux-gcc-x64"

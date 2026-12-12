@@ -1,8 +1,8 @@
-/* ctld exit codes (plan.md F10 (audiod), "ctld's codes: Aaron"), in audiod's
+/* ctld exit codes (ARCHIVE.md/plan.md F10 (audiod), "ctld's codes: Aaron"), in audiod's
  * scheme: 1 is internal, 10-19 restart, 20-29 are config errors and are in
  * RestartPreventExitStatus. A code shared with audiod/analyzerd means the
  * same thing in both. ctld never exits over shm *state* (DESIGN.md §6,
- * ProposedStructure.md §5): it retries attach forever and reattaches on
+ * ARCHIVE.md/ProposedStructure.md §5): it retries attach forever and reattaches on
  * a replaced segment, the same as analyzerd. The only shm-related exit is a
  * permission error, which is config, not state. */
 #ifndef CTLD_EXIT_H

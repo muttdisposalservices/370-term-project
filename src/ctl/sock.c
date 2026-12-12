@@ -246,6 +246,5 @@ int sock_server_reply(struct sock_server *srv, size_t idx, const char *msg) {
         close_client(c);
         return -1;
     }
-    //if(r>0) return 0;
     return r;
 }

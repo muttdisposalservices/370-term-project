@@ -146,9 +146,8 @@ output as you go.
    ```
    Start both lines back-to-back so the cyclictest window is fully covered by load. Target:
    worst-case `Max` well under 100 µs (measured ~5 µs on 2026-10-29).
-6. **`os/nftables.conf` — do not enable until both placeholders are real:**
-   - `UI_PORT`: not decided yet — `ui/` (Hazel's) hasn't picked a listen port. Sync with
-     her before enabling.
+6. **`os/nftables.conf` — do not enable until the subnet placeholder is real:**
+   - `UI_PORT`: already set to `8080`, matching `ui/server.py`'s fixed listen port.
    - `LAN_SUBNET`: currently set broad (all RFC1918 ranges) because the unit is still
      moving between development networks with a different subnet each time. **Once the
      final deploy/demo location is fixed**, narrow this to that location's real subnet:

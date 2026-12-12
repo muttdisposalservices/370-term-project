@@ -1,6 +1,6 @@
 # os/config.txt -- fragment for /boot/firmware/config.txt
 # No dtoverlay needed: UMC202HD is USB class-compliant (snd-usb-audio),
-# not I2S/device-tree (rework.md §1 -- dts/ was dropped with the old
+# not I2S/device-tree (ARCHIVE.md/rework.md §1 -- dts/ was dropped with the old
 # custom-board design).
 #
 # [pi5] kernel= line below: real hardware evidence justifies this

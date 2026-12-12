@@ -30,17 +30,14 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
    (BringUpNeeds §8). Recheck after item 1: some earlier "power-offs" may have been the
    RCU-stall reboot loop. `power_reset` and `usb_over_current_detected` read all zeros so
    far.
-4. **F11.** `systemd/audiod.service:5` still has `Wants=rt-tune.service`. Switch it to
-   `Requires=` (the blocker is cleared: rt-tune.sh now fails only on real tuning
-   failures), or say why not.
-5. **Bypass in METERS.** `ctld_proto_fmt_meters` (src/ctl/ctldproto.c:171) doesn't emit
+4. **Bypass in METERS.** `ctld_proto_fmt_meters` (src/ctl/ctldproto.c:171) doesn't emit
    `st->bypass` yet.
    - Add it, then restart all three daemons together after the deploy, because an old
      reader rejects the 88 B block.
    - On the Pi, `SET_BYPASS 1` should show `EQ frozen (bypass)` in analyzerd's STATUS and
      stop the publish count.
    - `SET_BYPASS 0` should resume the solver after its ~5.5 s warm-up.
-6. **`make soakcheck` / `make soakfetch`.** The Makefile:199 stub runs locally with
+5. **`make soakcheck` / `make soakfetch`.** The Makefile:199 stub runs locally with
    `--bin-dir`, but soakcheck has to run on the Pi as root against the installed units.
    - Usage: `make soakcheck PI=pi@<host> [SOAK_S=3600] [SOAK_ARGS=...]`. Drop the `all`
      dependency and `--bin-dir`.
@@ -59,12 +56,7 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
      `kernel-rcu`/`xruns` verdicts.
    - `make soakfetch PI=... SOAK=<stamp>` runs only the fetch and the verdicts.
    - Update CLAUDE.md's Commands line to show `PI=`.
-7. **`make test` runs the Python suites:**
-   - `python3 -m unittest discover -s ui/tests` (31 tests);
-   - `python3 -m unittest discover -s tools/tests` (17 tests).
-8. **ui wiring:**
-   - `os/nftables.conf`: set `UI_PORT = 8080` (currently `0`), and drop the stale
-     "ui/ is still empty" comment.
+6. **ui wiring:**
    - New `systemd/ui.service`:
      - `Type=notify`, `WatchdogSec=10`;
      - `After=`/`Wants=ctld.service`, `Restart=on-failure`,
@@ -77,65 +69,28 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
      listen.
    - `make deploy`: rsync `ui/` (with `ui/static/`) and `tools/storelog_dump.py`. Deploy
      currently ships only bin/, os/ and systemd/.
-9. **Firewall and SSH, before the demo:**
+7. **Firewall and SSH, before the demo:**
    - narrow `LAN_SUBNET` to the demo network;
    - enable nftables and tick the four unchecked os/VERIFY.md items (ruleset, LAN,
      off-LAN, outbound);
    - deploy key-only SSH with Hazel's key added (password auth is still on today).
-10. **Measurements:**
-    - **C17:** re-measure input 2's gain with the AT2020 (46.76 dB so far, against a
-      50-60 dB spec), and measure input 1.
-    - **H2:** DAC→ADC loopback latency, to replace the 6-8 ms planning range.
-    - **C13 unplug:** confirm the restart after exit 10 is dropped while the device is
-      inactive, and that it doesn't count toward `StartLimitBurst`.
-    - Heartbeat `rss_kb=`/`fds=` for analyzerd, ctld and ui on the Pi (EVALUATION §2).
-11. **Optional:**
-    - F12, the aarch64 sysroot;
-    - drop the dead `nohz_full=3 rcu_nocbs=3` from `os/cmdline.txt`; this kernel ignores
-      both, and `isolcpus=3` stays;
-    - persist ctld's bypass/ceiling across a ctld restart. This is now documented as a
-      limitation (DESIGN §14), so do it only if wanted.
-      - Seen on the lab box on 2026-12-06: after `SET_BYPASS 1` and a ctld kill and
-        restart, GET_PRESET read `default`, `bypass 0`.
-      - Cause: `ctld_state_init` seeds "default" on every start.
-      - Effect: under `Restart=on-failure`, a ctld crash drops bypass, resumes the solver
-        and loses the user's ceiling.
-12. **Nits:**
-    - `src/ctl/sock.c:249` has a commented-out `//if(r>0) return 0;`;
-    - `.vscode/c_cpp_properties.json` has WSL-only include paths.
-    - **ctld heartbeat (FYI).** Hazel added a logging-only heartbeat to your
-      `src/ctl/main.c` for the soak's hourly liveness requirement:
-      - format: `heartbeat uptime=<s>s rss_kb= fds= requests= published=`;
-      - logged 30 s after start, then every 10 min, via `procstat_fmt`;
-      - `requests` is a new counter in `handle_request`.
-
-      ctld's behaviour is otherwise unchanged.
-13. **Retarget doc citations in your files.** The old docs now live in ARCHIVE.md (see
-    its header). Hazel's code is already done.
-    - The same one-liner works on your files:
-      ```
-      perl -pi -e 's{(?:discrepancies/)?\b(ProposedStructure|plan|issues|resolved_issues|BringUpNeeds|rework|Terminology|OvernightSession-2026-12-09|ShortPlan)\.md}{ARCHIVE.md/$1.md}g' <files>
-      ```
-    - Files, with citation counts:
-      - `src/ctl/main.c` (6), `src/ctl/ctld_exit.h` (2);
-      - `Makefile` (2);
-      - `systemd/rt-tune.service`, `systemd/analyzerd.service`;
-      - `os/rt-tune.sh` (3), `os/merge-boot-config.sh`, `os/config.txt`,
-        `os/udev/rules.d/99-umc202hd.rules`, `os/journald.conf.d/99-persistent.conf`,
-        `os/sshd_config.d/10-dspunit-key-only.conf`;
-      - `os/VERIFY.md` (6), `os/kernel/RT-KERNEL-FALLBACK.md`;
-      - if you keep them: `CtldOutline.md` (9), `OsOutline.md` (6), `Components.md` (1).
-    - Then run `make && make test && make asan`. Nothing breaks meanwhile: an old citation
-      still resolves through the archive header.
-14. **Your docs (keep or delete; see the table):**
-    - CtldOutline, OsOutline, Components (recommend delete);
-    - os/VERIFY, setupGuide, RT-KERNEL-FALLBACK (recommend keep). If kept, fix the stale
-      text:
-      - `UI_PORT` is 8080, not undecided (OsOutline, os/VERIFY.md, setupGuide step 6);
-      - CtldOutline §7 says socket I/O "is not yet written", but it is;
-      - CtldOutline §3/§4 still list "dynamics" params, which were cut;
-      - Components.md:45's "CONFIRMED" brownout claim is contradicted by BringUpNeeds §5
-        (`power_reset` = 0).
+8. **Measurements:**
+   - **C17:** re-measure input 2's gain with the AT2020 (46.76 dB so far, against a
+     50-60 dB spec), and measure input 1.
+   - **H2:** DAC→ADC loopback latency, to replace the 6-8 ms planning range.
+   - **C13 unplug:** confirm the restart after exit 10 is dropped while the device is
+     inactive, and that it doesn't count toward `StartLimitBurst`.
+   - Heartbeat `rss_kb=`/`fds=` for analyzerd, ctld and ui on the Pi (EVALUATION §2).
+9. **Optional:**
+   - drop the dead `nohz_full=3 rcu_nocbs=3` from `os/cmdline.txt`; this kernel ignores
+     both, and `isolcpus=3` stays;
+   - persist ctld's bypass/ceiling across a ctld restart. This is now documented as a
+     limitation (DESIGN §14), so do it only if wanted.
+     - Seen on the lab box on 2026-12-06: after `SET_BYPASS 1` and a ctld kill and
+       restart, GET_PRESET read `default`, `bypass 0`.
+     - Cause: `ctld_state_init` seeds "default" on every start.
+     - Effect: under `Restart=on-failure`, a ctld crash drops bypass, resumes the solver
+       and loses the user's ceiling.
 
 ## Hazel
 
@@ -153,16 +108,15 @@ against the code on 2026-12-10. Together they replace the open bullets of the ol
    - So far the mic heard the output ~40 dB below Source, the delay was never trusted, and
      coherence stayed NaN (EVALUATION §3).
    - Fix the mic placement or gain, rerun, and capture convergence.
-2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 6) on the shipped config.
+2. **48 h soak (M4).** Run it via `make soakcheck` (Aaron item 5) on the shipped config.
    Then fill EVALUATION §2/§6's soak gaps: RSS/CPU trend and hourly heartbeats.
 3. **DESIGN vs. the deployed system.** Each of these must either land or get a DESIGN §14
    limitation line before submission:
-   - §3 says nftables serves UI port 8080 and key-only SSH. Neither is deployed (Aaron
-     items 8-9).
+   - §3 says nftables serves UI port 8080 and key-only SSH. The `UI_PORT` config value is
+     now 8080, but nftables itself and key-only SSH still aren't enabled (Aaron items 6-7).
    - §4 lists ui among the supervised processes, but there's no `ui.service` (Aaron
-     item 8).
-4. **Doc cleanup:** done 2026-12-10 for Hazel's and the shared side. Aaron's remaining
-   steps are his items 13-14.
+     item 6).
+4. **Doc cleanup:** done.
 
 ## Notes
 - **Card:** `hw:CARD=U192k`.
@@ -205,9 +159,9 @@ Everything removed is still at commit d2a58c9.
 | rework.md | → ARCHIVE part 8 | spec sources and links; its B entry is stale (rcuc/3), see DESIGN §9/§13 |
 | Terminology.md | → ARCHIVE part 9 | glossary |
 | left-to-do.md, left-to-do-plan.md | deleted | stale (miccurve listed as a stub; ui wiring listed as Hazel's); every item is in ShortPlan or above |
-| CtldOutline.md | Aaron's call, recommend delete | → DESIGN §8/§12; §6 (persistence) and §7 ("socket I/O not yet written") are stale; ~20 citations in src/ctl |
-| OsOutline.md | Aaron's call, recommend delete | → DESIGN §3; still says UI_PORT is undecided |
-| Components.md | Aaron's call, recommend delete | → DESIGN §2; its "CONFIRMED (2026-12-04)" brownout claim (:45) is contradicted by BringUpNeeds §5 |
-| os/VERIFY.md | Aaron's call, recommend keep | operator checklist with pasted hardware evidence; fix its UI_PORT note |
-| setupGuide.md | Aaron's call, recommend keep | SD reflash runbook; fix step 6 (UI_PORT is 8080) |
+| CtldOutline.md | deleted 2026-12-11 | content was in DESIGN §8/§12; its 16 real citations (src/ctl, tests) retargeted to DESIGN.md §8/§14/§6 first |
+| OsOutline.md | deleted 2026-12-11 | content was in DESIGN §3; no real citations found anywhere in the codebase |
+| Components.md | deleted 2026-12-11 | content was in DESIGN §2; its 3 real citations (os/VERIFY.md, os/config.txt, images/Schematic.svg) retargeted to DESIGN.md §2 first |
+| os/VERIFY.md | kept | operator checklist with pasted hardware evidence; UI_PORT note fixed (now 8080, DESIGN §8) |
+| setupGuide.md | kept | SD reflash runbook; step 6 fixed (UI_PORT is 8080) |
 | os/kernel/RT-KERNEL-FALLBACK.md | Aaron's call, recommend keep | short fallback build notes |

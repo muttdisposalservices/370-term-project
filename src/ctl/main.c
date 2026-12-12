@@ -1,11 +1,11 @@
-/* ctld: the control daemon (DESIGN.md §8, ProposedStructure.md §3).
+/* ctld: the control daemon (DESIGN.md §8, ARCHIVE.md/ProposedStructure.md §3).
  *
  * Glue only: request parsing/formatting (ctldproto.c) and the in-memory
  * preset/param state (ctldstate.c) are pure and tested; socket framing
  * (sock.c) has no business logic. This file owns the shm attachments, the
  * Unix socket's accept/poll loop, and sd_notify.
  *
- * Single-threaded, SCHED_OTHER (ProposedStructure.md §2: scheduling for
+ * Single-threaded, SCHED_OTHER (ARCHIVE.md/ProposedStructure.md §2: scheduling for
  * single-threaded daemons goes in the unit file, not code). One poll() loop
  * multiplexes the control socket, a signalfd for SIGTERM/SIGINT (kept
  * blocked at the process level the whole time, so there's no handler and no
@@ -15,12 +15,12 @@
  * the systemd watchdog.
  *
  * ctld only ATTACHES to shm, never creates a segment, and never exits over
- * shm *state* (DESIGN.md §6, ProposedStructure.md §5): absent, wrong
+ * shm *state* (DESIGN.md §6, ARCHIVE.md/ProposedStructure.md §5): absent, wrong
  * size, or a restarted audiod are all retried/handled in place, the same as
  * analyzerd. The sole shm-related exit is a permission error (config, not
  * state). On -ESTALE from tbuf_publish (audiod restarted), ctld reattaches
  * and republishes its *full* current state, which is what re-arms audiod's
- * mute gate (resolved_issues.md C11) -- there is no partial/delta publish.
+ * mute gate (ARCHIVE.md/resolved_issues.md C11) -- there is no partial/delta publish.
  *
  * Exit codes are ctld_exit.h, in audiod's/analyzerd's shared scheme. */
 #define _GNU_SOURCE
@@ -54,7 +54,7 @@
 #include "tbuf.h"
 
 #define NS_PER_S            1000000000ull
-#define CTLD_TICK_MS        50           /* poll() timeout: the 20 Hz tick (ProposedStructure.md §3) */
+#define CTLD_TICK_MS        50           /* poll() timeout: the 20 Hz tick (ARCHIVE.md/ProposedStructure.md §3) */
 #define CTLD_ATTACH_NS      (100ull * 1000000ull) /* shm attach retry (DESIGN.md §6) */
 #define CTLD_REPLACED_NS    (1ull * NS_PER_S)     /* shm_seg_replaced check, at most once/s (§9) */
 #define CTLD_PUBLISH_MIN_NS (20ull * 1000000ull)  /* param publish cap: 50/s (§3) */
@@ -636,7 +636,7 @@ int main(int argc, char **argv) {
     }
     logmsg(SD_INFO, "listening on %s", path);
 
-    /* ctld's own readiness doesn't wait on audiod (ProposedStructure.md §2:
+    /* ctld's own readiness doesn't wait on audiod (ARCHIVE.md/ProposedStructure.md §2:
      * ctld is ordered after audiod under Type=notify, so waiting for
      * audiod's unmute here would deadlock -- it needs ctld's own
      * READY=1 first). The shm attachments are retried in run()'s loop. */
